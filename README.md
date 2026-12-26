@@ -38,6 +38,18 @@ Sem Kafka, com PostgreSQL, Redis e Temporal no ar: `pnpm exec tsx scripts/all-in
 Workflows em http://localhost:8233. Ao atualizar de uma versão sem Temporal, não deixe pedidos
 PENDING: eles não têm workflow. Limpe o Kafka ou suba o banco do zero.
 
+## Arquitetura
+Cada serviço segue Clean Architecture em `services/<nome>/src` (só as camadas que ele precisa):
+
+    domain/          entidades e regras puras, sem bibliotecas
+    application/     casos de uso e portas (interfaces); depende só de domain
+    infrastructure/  banco, filas e APIs externas; implementa as portas
+    presentation/    controllers HTTP/gRPC e consumidores de eventos
+    main.ts          monta as dependências
+
+`tests/architecture.test.ts` falha se uma camada importar o que não deve. Os workflows do Temporal ficam em
+`order/infrastructure/temporal`, porque dependem do SDK.
+
 ## Frete
 Com `MELHORENVIO_TOKEN`, `MELHORENVIO_CONTACT_EMAIL` e `SHIPPING_ORIGIN_CEP` a cotação é real (Melhor Envio:
 Correios, Jadlog e outras). Comece no sandbox (`MELHORENVIO_ENV=sandbox`). Cadastre no painel o peso e as

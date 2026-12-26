@@ -5,6 +5,7 @@ import { NestFactory } from "@nestjs/core";
 import { FastifyAdapter, type NestFastifyApplication } from "@nestjs/platform-fastify";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
+import { AppError } from "@shop/contracts/errors";
 
 export function env(name: string, fallback?: string): string {
   const v = process.env[name] ?? (process.env.NODE_ENV === "production" ? undefined : fallback);
@@ -17,6 +18,7 @@ class Errors implements ExceptionFilter {
   catch(e: unknown, host: ArgumentsHost) {
     const res = host.switchToHttp().getResponse();
     if (e instanceof z.ZodError) return res.status(400).send({ message: "dados inválidos", issues: e.issues });
+    if (e instanceof AppError) return res.status(e.statusCode).send({ message: e.message });
     if (e instanceof HttpException) return res.status(e.getStatus()).send({ message: e.message });
     const status = (e as { statusCode?: number }).statusCode ?? 500;
     if (status >= 500) console.error(e);

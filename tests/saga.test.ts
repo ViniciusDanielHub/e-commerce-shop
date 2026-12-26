@@ -1,5 +1,5 @@
 import { createHmac, randomUUID } from "node:crypto";
-import { eq, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import pg from "pg";
 import { fileURLToPath } from "node:url";
 import { TestWorkflowEnvironment } from "@temporalio/testing";
@@ -7,15 +7,27 @@ import { Worker } from "@temporalio/worker";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { TOPIC, type Event } from "@shop/contracts";
 import { consume, flushOutbox, openDb, type Bus, type Db } from "@shop/platform";
-import * as order from "../services/order/src/domain.ts";
-import * as inventory from "../services/inventory/src/domain.ts";
-import * as payment from "../services/payment/src/domain.ts";
-import { temporalOrchestrator } from "../services/order/src/orchestrator.ts";
-import { detectStorage, sniff } from "../services/catalog/src/storage.ts";
-import * as catalog from "../services/catalog/src/domain.ts";
-import { SCHEMA as CATALOG_SCHEMA } from "../services/catalog/src/schema.ts";
-import { melhorEnvio, tableRates } from "../services/shipping/src/provider.ts";
-import { fakeProvider, mercadoPagoProvider, stripeProvider, verifyMercadoPago, verifySignature, type Provider } from "../services/payment/src/provider.ts";
+import { orderActivities } from "../services/order/src/application/activities.ts";
+import { createOrder } from "../services/order/src/application/create-order.ts";
+import type { Prices, Quote } from "../services/order/src/application/ports.ts";
+import { requestRefund } from "../services/order/src/application/refunds.ts";
+import { orderRepository, SCHEMA as ORDER_SCHEMA } from "../services/order/src/infrastructure/repository.ts";
+import { temporalOrchestrator } from "../services/order/src/infrastructure/temporal/orchestrator.ts";
+import { orderEventHandlers } from "../services/order/src/presentation/events.ts";
+import { inventoryActivities } from "../services/inventory/src/application/activities.ts";
+import { inventoryRepository, SCHEMA as INVENTORY_SCHEMA } from "../services/inventory/src/infrastructure/repository.ts";
+import { paymentActivities } from "../services/payment/src/application/activities.ts";
+import type { Provider } from "../services/payment/src/application/ports.ts";
+import { applyWebhook } from "../services/payment/src/application/webhooks.ts";
+import { fakeProvider, fakeRefund, mercadoPagoProvider, stripeProvider, verifyMercadoPago, verifySignature } from "../services/payment/src/infrastructure/providers.ts";
+import { paymentIntake, paymentRepository, SCHEMA as PAYMENT_SCHEMA } from "../services/payment/src/infrastructure/repository.ts";
+import { paymentEventHandlers } from "../services/payment/src/presentation/events.ts";
+import { removeProduct, saveProduct } from "../services/catalog/src/application/products.ts";
+import { sniff } from "../services/catalog/src/domain/image.ts";
+import { catalogRepository } from "../services/catalog/src/infrastructure/repository.ts";
+import { SCHEMA as CATALOG_SCHEMA } from "../services/catalog/src/infrastructure/schema.ts";
+import { detectStorage } from "../services/catalog/src/infrastructure/storage.ts";
+import { melhorEnvio, tableRates } from "../services/shipping/src/infrastructure/rates.ts";
 
 const ADMIN = process.env.TEST_DATABASE_URL ?? "postgres://shop:shop@localhost:5432/postgres";
 const [M, LAST] = ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"];
@@ -27,7 +39,7 @@ let charges = 0;
 let refundDeclines = false;
 const fakeSwitch = { get pending() { return false; } };
 const provider: Provider = async (i) => { charges++; return fakeSwitch.pending ? { status: "pending", ref: `p_${i.orderId}` } : fakeProvider(i); };
-const prices: order.Prices = async (ids) => new Map(ids.map((id) => [id, 5990]));
+const prices: Prices = async (ids) => new Map(ids.map((id) => [id, 5990]));
 
 let temporal: TestWorkflowEnvironment;
 const workers: { shutdown(): void }[] = [];
@@ -44,9 +56,9 @@ async function drain() {
     await new Promise((ok) => setTimeout(ok, 50));
   }
 }
-const rates: order.Quote = async () => [{ id: "padrao", name: "Padrão", priceCents: 1500, days: 2 }];
+const rates: Quote = async () => [{ id: "padrao", name: "Padrão", priceCents: 1500, days: 2 }];
 const buy = (variantId: string, token = "ok", key: string = randomUUID()) =>
-  order.createOrder(odb, prices, rates,
+  createOrder(orderRepository(odb), prices, rates,
     { userId: "u1", email: "u1@x.com", cep: "01001000", key, items: [{ variantId, quantity: 1 }], paymentToken: token, shippingOption: "padrao", shippingCents: 1500 });
 const status = async (id: string) => (await odb.execute(sql`SELECT status FROM orders WHERE id = ${id}`)).rows[0]!.status;
 const stock = async (v: string) => (await idb.execute(sql`SELECT on_hand, reserved FROM stock WHERE variant_id = ${v}`)).rows[0];
@@ -61,9 +73,9 @@ beforeAll(async () => {
     u.pathname = `/test_${name}`;
     return openDb(u.href, schema);
   };
-  odb = await open("orders", order.SCHEMA);
-  idb = await open("inventory", inventory.SCHEMA);
-  pdb = await open("payment", payment.SCHEMA);
+  odb = await open("orders", ORDER_SCHEMA);
+  idb = await open("inventory", INVENTORY_SCHEMA);
+  pdb = await open("payment", PAYMENT_SCHEMA);
   cdb = await open("catalog", CATALOG_SCHEMA);
   await admin.end();
   const path = process.env.TEMPORAL_CLI_PATH;
@@ -73,12 +85,12 @@ beforeAll(async () => {
     workers.push(w);
     runs.push(w.run());
   };
-  await run("order", order.activities(odb), fileURLToPath(new URL("../services/order/src/workflows.ts", import.meta.url)));
-  await run("inventory", inventory.activities(idb));
-  await run("payment", payment.activities(pdb, { charge: provider,
+  await run("order", orderActivities(orderRepository(odb)), fileURLToPath(new URL("../services/order/src/infrastructure/temporal/workflows.ts", import.meta.url)));
+  await run("inventory", inventoryActivities(inventoryRepository(idb)));
+  await run("payment", paymentActivities(paymentRepository(pdb), { charge: provider,
     refund: async ({ ref }) => ({ status: refundDeclines ? "failed" : "succeeded", ref: `re_${ref}` }) }));
-  await consume(bus, `order.${TOPIC}`, odb, order.handlers(temporalOrchestrator(temporal.client, 2)));
-  await consume(bus, "payment", pdb, payment.handlers);
+  await consume(bus, `order.${TOPIC}`, odb, orderEventHandlers(temporalOrchestrator(temporal.client, 2)));
+  await consume(bus, "payment", pdb, paymentEventHandlers(paymentIntake));
 }, 120_000);
 
 afterAll(async () => {
@@ -115,7 +127,7 @@ describe("checkout e reembolso", () => {
 
   it("reservas simultâneas em transações paralelas não vendem a mais", async () => {
     await idb.execute(sql`UPDATE stock SET on_hand = 3 WHERE variant_id = ${LAST}`);
-    const act = inventory.activities(idb);
+    const act = inventoryActivities(inventoryRepository(idb));
     await Promise.all(Array.from({ length: 10 }, () => act.reserveStock(randomUUID(), [{ variantId: LAST, quantity: 1 }])));
     expect(await stock(LAST)).toEqual({ on_hand: 3, reserved: 3 });
   });
@@ -129,9 +141,9 @@ describe("checkout e reembolso", () => {
   it("webhook repetido só tem efeito uma vez; assinatura falsa é recusada", async () => {
     const id = randomUUID();
     await pdb.execute(sql`INSERT INTO payments VALUES (${id}, 100, NULL, 'pending', 'pi_1')`);
-    await payment.applyWebhook(pdb, "evt_1", "pi_1", "succeeded");
-    await payment.applyWebhook(pdb, "evt_1", "pi_1", "succeeded");
-    await payment.applyWebhook(pdb, "evt_2", "pi_1", "succeeded");
+    await applyWebhook(paymentRepository(pdb), "evt_1", "pi_1", "succeeded");
+    await applyWebhook(paymentRepository(pdb), "evt_1", "pi_1", "succeeded");
+    await applyWebhook(paymentRepository(pdb), "evt_2", "pi_1", "succeeded");
     const n = await pdb.execute(sql`SELECT count(*)::int AS n FROM outbox WHERE key = ${id}`);
     expect(n.rows[0]!.n).toBe(1);
 
@@ -163,11 +175,11 @@ describe("checkout e reembolso", () => {
       await new Promise((ok) => setTimeout(ok, 20));
     }
     pending.mockRestore();
-    await payment.applyWebhook(pdb, "evt_ok", `p_${o.id}`, "succeeded");
+    await applyWebhook(paymentRepository(pdb), "evt_ok", `p_${o.id}`, "succeeded");
     await drain();
     expect(await status(o.id)).toBe("PAID");
     refundDeclines = true;
-    await order.requestRefund(odb, o.id, true);
+    await requestRefund(orderRepository(odb), o.id, true);
     await drain();
     refundDeclines = false;
     expect(await status(o.id)).toBe("PAID");
@@ -178,8 +190,8 @@ describe("checkout e reembolso", () => {
     await idb.execute(sql`UPDATE stock SET on_hand = 5, reserved = 0 WHERE variant_id = ${M}`);
     const o = await buy(M);
     await drain();
-    await order.requestRefund(odb, o.id, true);
-    await order.requestRefund(odb, o.id, true);
+    await requestRefund(orderRepository(odb), o.id, true);
+    await requestRefund(orderRepository(odb), o.id, true);
     await drain();
     expect(await status(o.id)).toBe("REFUNDED");
     expect(await stock(M)).toEqual({ on_hand: 5, reserved: 0 });
@@ -190,7 +202,7 @@ describe("checkout e reembolso", () => {
   it("não reembolsa pedido cancelado", async () => {
     const o = await buy(M, "recusar");
     await drain();
-    await expect(order.requestRefund(odb, o.id, false)).rejects.toMatchObject({ statusCode: 409 });
+    await expect(requestRefund(orderRepository(odb), o.id, false)).rejects.toMatchObject({ statusCode: 409 });
   });
 
   it("armazenamento de imagens é detectado e o tipo vem do conteúdo", () => {
@@ -223,21 +235,23 @@ describe("checkout e reembolso", () => {
   });
 
   it("recusa frete diferente do que o cliente viu", async () => {
-    await expect(order.createOrder(odb, prices, rates, { userId: "u1", email: "u1@x.com", cep: "01001000", key: randomUUID(),
+    await expect(createOrder(orderRepository(odb), prices, rates, { userId: "u1", email: "u1@x.com", cep: "01001000", key: randomUUID(),
       items: [{ variantId: M, quantity: 1 }], paymentToken: "ok", shippingOption: "padrao", shippingCents: 1 })).rejects.toMatchObject({ statusCode: 409 });
   });
 
   it("edita e remove produto sem apagar as variações antigas", async () => {
     const id = randomUUID();
+    const repo = catalogRepository(cdb);
+    const variantRows = async () => (await cdb.execute(sql`SELECT id, name FROM variants WHERE product_id = ${id}`)).rows as { id: string; name: string }[];
     const base = { slug: "bone", name: "Boné", description: "" };
-    await catalog.save(cdb, id, { ...base, variants: [{ name: "P", priceCents: 100 }, { name: "G", priceCents: 100 }] }, true);
-    const [p, g] = (await cdb.select().from(catalog.variants).where(eq(catalog.variants.productId, id))).sort((a, b) => b.name.localeCompare(a.name));
-    await catalog.save(cdb, id, { ...base, name: "Boné azul", variants: [{ id: p!.id, name: "P", priceCents: 200, weightGrams: 120 }] }, false);
-    expect(await catalog.activeVariants(cdb, [p!.id, g!.id])).toMatchObject([{ priceCents: 200, weightGrams: 120 }]);
-    await catalog.remove(cdb, id);
-    expect(await catalog.activeVariants(cdb, [p!.id])).toEqual([]);
-    expect(await cdb.select().from(catalog.variants).where(eq(catalog.variants.productId, id))).toHaveLength(2);
-    await catalog.save(cdb, randomUUID(), { ...base, variants: [{ name: "P", priceCents: 100 }] }, true); // slug liberado
+    await saveProduct(repo, id, { ...base, variants: [{ name: "P", priceCents: 100 }, { name: "G", priceCents: 100 }] }, true);
+    const [p, g] = (await variantRows()).sort((a, b) => b.name.localeCompare(a.name));
+    await saveProduct(repo, id, { ...base, name: "Boné azul", variants: [{ id: p!.id, name: "P", priceCents: 200, weightGrams: 120 }] }, false);
+    expect(await repo.activeVariants([p!.id, g!.id])).toMatchObject([{ priceCents: 200, weightGrams: 120 }]);
+    await removeProduct(repo, id);
+    expect(await repo.activeVariants([p!.id])).toEqual([]);
+    expect(await variantRows()).toHaveLength(2);
+    await saveProduct(repo, randomUUID(), { ...base, variants: [{ name: "P", priceCents: 100 }] }, true); // slug liberado
   });
 
   it("evento que sempre falha vai para dead_letters", async () => {
@@ -256,11 +270,11 @@ describe("checkout e reembolso", () => {
 
   it("antifraude bloqueia sem chamar o provedor", async () => {
     let called = 0;
-    const act = payment.activities(pdb, { charge: async (i) => { called++; return fakeProvider(i); } },
+    const act = paymentActivities(paymentRepository(pdb), { charge: async (i) => { called++; return fakeProvider(i); }, refund: fakeRefund },
       { maxAmountCents: 10_000, maxAttemptsPerHour: 2, maxDeclinesPerDay: 3 });
     const attempt = async (totalCents: number, userId: string) => {
       const orderId = randomUUID();
-      await pdb.transaction((tx) => payment.handlers["order.created"]!(tx,
+      await pdb.transaction((tx) => paymentEventHandlers(paymentIntake)["order.created"]!(tx,
         { orderId, userId, email: "f@x.com", cep: "01001000", shippingService: "", items: [], totalCents, paymentToken: "ok" }));
       await act.chargeOrder(orderId);
       return (await pdb.execute(sql`SELECT status, token, decline_reason FROM payments WHERE order_id = ${orderId}`)).rows[0]!;

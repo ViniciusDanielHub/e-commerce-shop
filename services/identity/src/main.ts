@@ -1,23 +1,14 @@
 import { Module } from "@nestjs/common";
-import { betterAuth } from "better-auth";
-import { getMigrations } from "better-auth/db/migration";
-import { toNodeHandler } from "better-auth/node";
-import { bearer, jwt } from "better-auth/plugins";
-import pg from "pg";
 import { env, serve } from "@shop/platform";
+import { createAuthHandler } from "./infrastructure/auth.ts";
 
 const port = Number(process.env.PORT ?? 4001);
-const options = {
+const handler = await createAuthHandler({
   baseURL: env("IDENTITY_URL", `http://localhost:${port}`),
   secret: env("BETTER_AUTH_SECRET", "dev-only-secret-troque-em-producao-0000"),
-  database: new pg.Pool({ connectionString: env("DATABASE_URL_IDENTITY", "postgres://shop:shop@localhost:5432/identity") }),
-  emailAndPassword: { enabled: true, minPasswordLength: 10 },
-  trustedOrigins: [env("WEB_URL", "http://localhost:3000")],
-  advanced: { ipAddress: { ipAddressHeaders: ["x-client-ip"] } },
-  plugins: [bearer(), jwt()],
-};
-await (await getMigrations(options)).runMigrations();
-const handler = toNodeHandler(betterAuth(options));
+  databaseUrl: env("DATABASE_URL_IDENTITY", "postgres://shop:shop@localhost:5432/identity"),
+  webUrl: env("WEB_URL", "http://localhost:3000"),
+});
 
 @Module({})
 class App {}

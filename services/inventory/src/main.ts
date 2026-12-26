@@ -1,35 +1,15 @@
 import "reflect-metadata";
-import { Body, Controller, Get, HttpException, Inject, Module, Param, Put } from "@nestjs/common";
-import { sql } from "drizzle-orm";
-import { z } from "zod";
-import { env, openDb, serve, type Db } from "@shop/platform";
+import { Module } from "@nestjs/common";
+import { env, openDb, serve } from "@shop/platform";
 import { runWorker } from "@shop/platform/temporal";
-import { activities, SCHEMA } from "./domain.ts";
+import { inventoryActivities } from "./application/activities.ts";
+import { inventoryRepository, SCHEMA } from "./infrastructure/repository.ts";
+import { StockController } from "./presentation/http.ts";
 
-@Controller("admin/stock")
-class Stock {
-  constructor(@Inject("DB") private db: Db) {}
+const repo = inventoryRepository(await openDb(env("DATABASE_URL_INVENTORY", "postgres://shop:shop@localhost:5432/inventory"), SCHEMA));
 
-  @Get()
-  async list() {
-    return (await this.db.execute(sql`SELECT variant_id AS "variantId", on_hand AS "onHand", reserved FROM stock`)).rows;
-  }
-
-  @Put(":id")
-  async set(@Param("id") id: string, @Body() body: unknown) {
-    const { onHand } = z.object({ onHand: z.int().min(0).max(1_000_000) }).parse(body);
-    // nunca abaixo do que já está reservado
-    const r = await this.db.execute(sql`INSERT INTO stock (variant_id, on_hand) VALUES (${z.uuid().parse(id)}, ${onHand})
-      ON CONFLICT (variant_id) DO UPDATE SET on_hand = excluded.on_hand WHERE stock.reserved <= excluded.on_hand`);
-    if (!r.rowCount) throw new HttpException("há mais unidades reservadas que isso", 409);
-    return { ok: true };
-  }
-}
-
-const db = await openDb(env("DATABASE_URL_INVENTORY", "postgres://shop:shop@localhost:5432/inventory"), SCHEMA);
-
-@Module({ controllers: [Stock], providers: [{ provide: "DB", useValue: db }] })
+@Module({ controllers: [StockController], providers: [{ provide: "REPO", useValue: repo }] })
 class App {}
 
-await runWorker("inventory", activities(db));
+await runWorker("inventory", inventoryActivities(repo));
 await serve(App, Number(process.env.PORT ?? 4005), { internal: true });
