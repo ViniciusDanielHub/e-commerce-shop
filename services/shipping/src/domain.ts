@@ -23,4 +23,14 @@ export const handlers: Handlers = {
   async "order.cancelled"(tx, { orderId }) {
     await tx.execute(sql`UPDATE shipments SET status = 'cancelled' WHERE order_id = ${orderId} AND status = 'waiting'`);
   },
+  // segura o envio enquanto o reembolso está em andamento
+  async "order.refund_requested"(tx, { orderId }) {
+    await tx.execute(sql`UPDATE shipments SET status = 'refunding' WHERE order_id = ${orderId} AND status = 'ready'`);
+  },
+  async "order.refund_failed"(tx, { orderId }) {
+    await tx.execute(sql`UPDATE shipments SET status = 'ready' WHERE order_id = ${orderId} AND status = 'refunding'`);
+  },
+  async "order.refunded"(tx, { orderId }) {
+    await tx.execute(sql`UPDATE shipments SET status = 'cancelled' WHERE order_id = ${orderId} AND status = 'refunding'`);
+  },
 };

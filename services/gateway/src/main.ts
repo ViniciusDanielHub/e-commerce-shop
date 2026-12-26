@@ -43,7 +43,7 @@ function proxy(base: string, auth: boolean | "admin") {
     let res: Response;
     try {
       res = await fetch(base + (req.method === "GET" && req.url === "/v1/admin/products" ? "/products" : req.url.replace(/^\/v1/, "")), {
-      method: req.method, headers, redirect: "manual", signal: AbortSignal.timeout(10_000),
+      method: req.method, headers, redirect: "manual", signal: AbortSignal.timeout(req.url.endsWith("/image") ? 30_000 : 10_000),
       body: req.method === "GET" || req.method === "HEAD" ? undefined : new Uint8Array((req.body as Buffer | undefined) ?? []),
       });
     } catch {
@@ -75,6 +75,8 @@ await serve(App, Number(process.env.PORT ?? 4000), {
   s.get("/v1/admin/products", proxy(catalog, "admin"));
   s.post("/v1/admin/products", proxy(catalog, "admin"));
   s.put("/v1/admin/products/:id", proxy(catalog, "admin"));
+  s.put("/v1/admin/products/:id/image", { bodyLimit: 5 * 1024 * 1024 }, proxy(catalog, "admin"));
+  s.post("/v1/admin/orders/:id/refund", proxy(order, "admin"));
   s.get("/v1/admin/stock", proxy(inventory, "admin"));
   s.put("/v1/admin/stock/:id", proxy(inventory, "admin"));
   s.get("/v1/admin/orders", proxy(order, "admin"));

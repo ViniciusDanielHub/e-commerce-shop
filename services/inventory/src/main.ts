@@ -2,8 +2,9 @@ import "reflect-metadata";
 import { Body, Controller, Get, HttpException, Inject, Module, Param, Put } from "@nestjs/common";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
-import { consume, env, kafkaBus, openDb, serve, startRelay, type Db } from "@shop/platform";
-import { handlers, SCHEMA } from "./domain.ts";
+import { env, openDb, serve, type Db } from "@shop/platform";
+import { runWorker } from "@shop/platform/temporal";
+import { activities, SCHEMA } from "./domain.ts";
 
 @Controller("admin/stock")
 class Stock {
@@ -30,7 +31,5 @@ const db = await openDb(env("DATABASE_URL_INVENTORY", "postgres://shop:shop@loca
 @Module({ controllers: [Stock], providers: [{ provide: "DB", useValue: db }] })
 class App {}
 
-const bus = await kafkaBus(env("KAFKA_BROKERS", "localhost:9092"));
-await consume(bus, "inventory", db, handlers);
-startRelay(db, bus);
+await runWorker("inventory", activities(db));
 await serve(App, Number(process.env.PORT ?? 4005), { internal: true });

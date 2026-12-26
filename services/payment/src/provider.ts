@@ -108,3 +108,35 @@ export function verifyMercadoPago(dataId: string, requestId: string, header: str
   const manifest = `${dataId ? `id:${dataId.toLowerCase()};` : ""}${requestId ? `request-id:${requestId};` : ""}ts:${ts};`;
   return hmacMatches(manifest, secret, v1);
 }
+
+/** Estorno total. Com `refundRef`, só consulta o estorno já criado. */
+export type Refund = (input: { ref: string; key: string; refundRef?: string }) => Promise<{ status: Status; ref: string | null }>;
+
+export const fakeRefund: Refund = async ({ ref }) => ({ status: "succeeded", ref: `re_${ref}` });
+
+const stripeRefundStatus = (s: string): Status =>
+  s === "succeeded" ? "succeeded" : s === "failed" || s === "canceled" ? "failed" : "pending";
+
+export const stripeRefund = (secretKey: string): Refund => async ({ ref, key, refundRef }) => {
+  const res = await fetch(`https://api.stripe.com/v1/refunds${refundRef ? `/${encodeURIComponent(refundRef)}` : ""}`, {
+    method: refundRef ? "GET" : "POST", signal: timeout(),
+    headers: { authorization: `Bearer ${secretKey}`, ...(refundRef ? {} : { "idempotency-key": key }) },
+    body: refundRef ? undefined : new URLSearchParams({ payment_intent: ref }),
+  });
+  const body: any = await res.json();
+  if (body.error?.code === "charge_already_refunded") return { status: "succeeded", ref: null };
+  if (permanent(res.status)) return { status: "failed", ref: null };
+  if (!res.ok) throw new Error(`Stripe ${res.status}: ${body.error?.message}`);
+  return { status: stripeRefundStatus(body.status), ref: body.id };
+};
+
+export const mercadoPagoRefund = (accessToken: string): Refund => async ({ ref, key, refundRef }) => {
+  const res = await fetch(`${MP}/${encodeURIComponent(ref)}/refunds${refundRef ? `/${encodeURIComponent(refundRef)}` : ""}`, {
+    method: refundRef ? "GET" : "POST", signal: timeout(),
+    headers: { authorization: `Bearer ${accessToken}`, "content-type": "application/json", ...(refundRef ? {} : { "x-idempotency-key": key }) },
+  });
+  const body: any = await res.json();
+  if (permanent(res.status)) return { status: "failed", ref: null };
+  if (!res.ok) throw new Error(`Mercado Pago ${res.status}: ${body.message}`);
+  return { status: mercadoPagoStatus(body.status), ref: String(body.id) };
+};

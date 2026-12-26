@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
-import { and, eq, sql } from "drizzle-orm";
-import { integer, jsonb, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
+import { and, eq } from "drizzle-orm";
+import { boolean, integer, jsonb, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
 import { emit, type Db, type Handlers, type Tx } from "@shop/platform";
-import type { Card, Item } from "@shop/contracts";
+import type { Card, Item, OrderActivities } from "@shop/contracts";
+import type { Orchestrator } from "./orchestrator.ts";
 
 export const SCHEMA = `
 CREATE TABLE IF NOT EXISTS orders (id uuid PRIMARY KEY, user_id text NOT NULL, idempotency_key text NOT NULL,
@@ -10,6 +11,7 @@ CREATE TABLE IF NOT EXISTS orders (id uuid PRIMARY KEY, user_id text NOT NULL, i
   UNIQUE (user_id, idempotency_key));
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS email text NOT NULL DEFAULT '';
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS shipping_cents integer NOT NULL DEFAULT 0;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS refund_failed boolean NOT NULL DEFAULT false;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now();
 `;
 
@@ -19,6 +21,7 @@ export const orders = pgTable("orders", {
   items: jsonb("items").$type<Item[]>().notNull(), totalCents: integer("total_cents").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   email: text("email").notNull(), shippingCents: integer("shipping_cents").notNull(),
+  refundFailed: boolean("refund_failed").notNull().default(false),
 });
 
 export type Prices = (ids: string[]) => Promise<Map<string, number>>;
@@ -61,34 +64,54 @@ export async function createOrder(db: Db, prices: Prices, quote: Quote, c: Check
 export const view = ({ id, status, items, totalCents, shippingCents }: typeof orders.$inferSelect) =>
   ({ id, status, items, totalCents, shippingCents });
 
-async function transition(tx: Tx, orderId: string, to: "PAID" | "CANCELLED") {
-  const [o] = await tx.update(orders).set({ status: to })
-    .where(and(eq(orders.id, orderId), eq(orders.status, "PENDING"))).returning();
+type Status = "PENDING" | "PAID" | "CANCELLED" | "REFUNDING" | "REFUNDED";
+
+/** Só muda se o pedido ainda estiver no estado esperado: repetir a atividade não tem efeito. */
+async function transition(tx: Tx, orderId: string, from: Status, to: Status, extra: { refundFailed?: boolean } = {}) {
+  const [o] = await tx.update(orders).set({ status: to, ...extra })
+    .where(and(eq(orders.id, orderId), eq(orders.status, from))).returning();
   return o;
 }
 
-async function cancel(tx: Tx, orderId: string) {
-  const o = await transition(tx, orderId, "CANCELLED");
-  if (o) await emit(tx, "order.cancelled", { orderId, userId: o.userId, email: o.email });
-}
-
-export const handlers: Handlers = {
-  async "payment.succeeded"(tx, { orderId }) {
-    const o = await transition(tx, orderId, "PAID");
+export const activities = (db: Db): OrderActivities => ({
+  markPaid: (orderId) => db.transaction(async (tx) => {
+    const o = await transition(tx, orderId, "PENDING", "PAID");
     if (o) await emit(tx, "order.paid", { orderId, userId: o.userId, email: o.email });
-  },
-  "payment.failed": (tx, { orderId }) => cancel(tx, orderId),
-  "stock.rejected": (tx, { orderId }) => cancel(tx, orderId),
-};
+  }),
+  cancelOrder: (orderId) => db.transaction(async (tx) => {
+    const o = await transition(tx, orderId, "PENDING", "CANCELLED");
+    if (o) await emit(tx, "order.cancelled", { orderId, userId: o.userId, email: o.email });
+  }),
+  completeRefund: (orderId) => db.transaction(async (tx) => {
+    const o = await transition(tx, orderId, "REFUNDING", "REFUNDED");
+    if (o) await emit(tx, "order.refunded", { orderId, userId: o.userId, email: o.email });
+  }),
+  failRefund: (orderId) => db.transaction(async (tx) => {
+    if (await transition(tx, orderId, "REFUNDING", "PAID", { refundFailed: true }))
+      await emit(tx, "order.refund_failed", { orderId });
+  }),
+});
 
-/**
- * Pedidos parados: não cancela aqui. Pergunta ao pagamento, que é quem sabe se já houve cobrança.
- * Repete a cada intervalo enquanto o pedido continuar pendente.
- */
-export async function requestExpirations(db: Db, olderThanSeconds: number) {
-  await db.transaction(async (tx) => {
-    const { rows } = await tx.execute(sql`SELECT id FROM orders WHERE status = 'PENDING'
-      AND created_at <= now() - make_interval(secs => ${olderThanSeconds}) ORDER BY created_at LIMIT 100 FOR UPDATE SKIP LOCKED`);
-    for (const r of rows) await emit(tx, "order.expire_requested", { orderId: r.id as string });
+/** Reembolso total de um pedido pago. Pedir de novo enquanto está em andamento não faz nada. */
+export async function requestRefund(db: Db, orderId: string, restock: boolean) {
+  return db.transaction(async (tx) => {
+    const o = await transition(tx, orderId, "PAID", "REFUNDING", { refundFailed: false });
+    if (o) {
+      await emit(tx, "order.refund_requested", { orderId, restock });
+      return view(o);
+    }
+    const [current] = await tx.select().from(orders).where(eq(orders.id, orderId));
+    if (!current) throw new CheckoutError("pedido não encontrado", 404);
+    if (current.status !== "REFUNDING" && current.status !== "REFUNDED")
+      throw new CheckoutError("só pedidos pagos podem ser reembolsados", 409);
+    return view(current);
   });
 }
+
+/** Os eventos apenas iniciam ou avisam os workflows; a lógica fica no Temporal. */
+export const handlers = (flows: Orchestrator): Handlers => ({
+  "order.created": (_tx, d) => flows.checkout(d.orderId, d.items),
+  "order.refund_requested": (_tx, d) => flows.refund(d.orderId, d.restock),
+  "payment.succeeded": (_tx, d) => flows.paymentResult(d.orderId, "succeeded"),
+  "payment.failed": (_tx, d) => flows.paymentResult(d.orderId, "failed"),
+});

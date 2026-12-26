@@ -16,4 +16,11 @@ services:
     image: opensearchproject/opensearch:2.19.1
     environment: { discovery.type: single-node, DISABLE_SECURITY_PLUGIN: "true", DISABLE_INSTALL_DEMO_CONFIG: "true", OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m" }
     ports: ["127.0.0.1:9200:9200"]
-volumes: { pg: {} }
+  temporal:
+    image: temporalio/temporal:1.5.1
+    user: root # só em desenvolvimento, para gravar no volume
+    command: ["server", "start-dev", "--ip", "0.0.0.0", "--db-filename", "/data/temporal.db"]
+    ports: ["127.0.0.1:7233:7233", "127.0.0.1:8233:8233"]
+    volumes: ["temporal:/data"]
+    healthcheck: { test: ["CMD", "temporal", "operator", "cluster", "health"], interval: 3s, retries: 20 }
+volumes: { pg: {}, temporal: {} }

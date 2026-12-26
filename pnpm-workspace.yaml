@@ -1,2 +1,2 @@
 packages: [apps/*, services/*, packages/*]
-onlyBuiltDependencies: [esbuild, sharp, "@nestjs/core", protobufjs]
+onlyBuiltDependencies: [esbuild, sharp, "@nestjs/core", protobufjs, "@swc/core"]

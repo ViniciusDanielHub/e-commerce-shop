@@ -18,20 +18,30 @@ Loja: http://localhost:3000 (crie uma conta, adicione ao carrinho, finalize).
 API: http://localhost:4000. O Kafka pode levar alguns segundos; se um serviço cair na partida, rode `pnpm dev` de novo.
 
 ## Testes
-`pnpm test` precisa só de um PostgreSQL (o do compose serve).
+`pnpm test` precisa só de um PostgreSQL (o do compose serve). Os testes sobem um servidor Temporal próprio, baixado na primeira
+execução (ou use o seu binário com `TEMPORAL_CLI_PATH`).
 
-Sem Kafka, com PostgreSQL e Redis no ar: `pnpm exec tsx scripts/all-in-one.ts` e, em outro terminal,
+Sem Kafka, com PostgreSQL, Redis e Temporal no ar: `pnpm exec tsx scripts/all-in-one.ts` e, em outro terminal,
 `./scripts/smoke.sh` (faz uma compra aprovada e uma recusada).
 
 ## Como funciona
     web, admin (Next.js, BFF) -> gateway -> identity | catalog | cart | order | payment | inventory | shipping | search
     order --gRPC--> catalog (preço)      order --HTTP--> shipping (frete)
-    order.created -> inventory reserva -> stock.reserved -> payment cobra
-      payment.succeeded -> pedido PAID -> estoque baixado, carrinho limpo, envio liberado, e-mail
-      payment.failed    -> pedido CANCELLED -> estoque liberado, e-mail
-      stock.rejected    -> pedido CANCELLED
-    pedido parado por 15 min -> order.expire_requested -> payment decide (cancela ou mantém)
+    order.created -> payment guarda o token; order inicia o workflow checkout-<pedido>
+      checkout: reserva estoque -> cobra -> (espera webhook) -> baixa estoque, pedido PAID
+        sem estoque ou recusado -> libera a reserva, pedido CANCELLED
+      order.paid / order.cancelled -> carrinho, envio, e-mail
+    painel "Reembolsar" -> workflow refund-<pedido>: estorna -> repõe estoque (opcional) -> REFUNDED
+      estorno recusado -> o pedido volta para PAID, marcado no painel
     product.updated -> search reindexa
+
+Workflows em http://localhost:8233. Ao atualizar de uma versão sem Temporal, não deixe pedidos
+PENDING: eles não têm workflow. Limpe o Kafka ou suba o banco do zero.
+
+## Imagens
+No painel, escolha o arquivo no produto (JPEG, PNG ou WebP até 5 MB). Preencha no `.env` um destes:
+`CLOUDINARY_URL` (ou as três variáveis); `R2_*`; ou `S3_BUCKET` + `S3_PUBLIC_URL` (CloudFront).
+No R2 e no S3, a URL pública é a do CDN, e o bucket precisa estar acessível por ela.
 
 ## Pagamento
 `PAYMENT_PROVIDER` no `.env`: `fake` (padrão), `stripe` ou `mercadopago`. Use chaves de **teste**.
@@ -43,18 +53,20 @@ Sem Kafka, com PostgreSQL e Redis no ar: `pnpm exec tsx scripts/all-in-one.ts` e
 Pix e boleto não estão implementados. As telas de cartão e as APIs reais ainda não foram testadas com chaves.
 
 ## Testado
-- `pnpm test`: saga, clique duplo, última unidade, webhook repetido, expiração, dead letters.
+- `pnpm test`: checkout e reembolso no Temporal, clique duplo, última unidade, webhook repetido, expiração, dead letters.
 - Compra aprovada e recusada com todos os serviços no ar (HTTP, gRPC, PostgreSQL, Redis), com
   barramento em memória no lugar do Kafka. Painel: produto, estoque e envio pela API.
 
 ## O que ainda NÃO está pronto
 - Kafka, OpenSearch, docker-compose, Stripe e Resend nunca foram executados.
+- Upload para Cloudinary, R2 e S3 e estorno no Stripe/Mercado Pago ainda não foram testados com chaves.
+- Reembolso é só total. Imagem antiga não é apagada do armazenamento. Mensagens de erro da API são só em português.
 - Antes de produção: TLS no gRPC, um usuário de banco por serviço, verificação de e-mail,   limite de requisições por IP real do cliente, migrações versionadas, métricas e alertas
   (`dead_letters` é consultada à mão). Cobrança que falha sempre continua travando a partição, de propósito.
 - A indexação da busca lê só os primeiros 200 resultados do catálogo (falta paginação).
 - Frete é uma tabela fictícia. O painel não edita nem remove produtos (a API já permite editar).
 
 ## Falta
-Temporal, OpenTelemetry/Grafana/Sentry, OpenAPI, shadcn/ui, next-intl, nuqs, Zustand, PgBouncer, S3/R2,
+OpenTelemetry/Grafana/Sentry, OpenAPI, PgBouncer,
 recomendação (pgvector), analytics (ClickHouse), app Expo, Kubernetes, Terraform, Argo CD, feature flags,
 Playwright, Testcontainers, Pact, k6.

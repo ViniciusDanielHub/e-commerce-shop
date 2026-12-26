@@ -4,9 +4,12 @@ import loader from "@grpc/proto-loader";
 import { Body, Controller, Get, Headers, Inject, Module, NotFoundException, Param, Post } from "@nestjs/common";
 import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
+import { fileURLToPath } from "node:url";
+import { runWorker, temporalClient } from "@shop/platform/temporal";
+import { temporalOrchestrator } from "./orchestrator.ts";
 import { CATALOG_PROTO, CheckoutBody } from "@shop/contracts";
 import { consume, env, kafkaBus, openDb, serve, startRelay, type Db } from "@shop/platform";
-import { createOrder, handlers, orders, requestExpirations, SCHEMA, view, type Prices, type Quote } from "./domain.ts";
+import { activities, createOrder, handlers, orders, requestRefund, SCHEMA, view, type Prices, type Quote } from "./domain.ts";
 
 const proto = grpc.loadPackageDefinition(loader.loadSync(CATALOG_PROTO, { keepCase: true })) as any;
 const catalog = new proto.catalog.Catalog(env("CATALOG_GRPC_URL", "localhost:50051"), grpc.credentials.createInsecure());
@@ -28,7 +31,13 @@ class AdminOrders {
   @Get()
   async list() {
     const rows = await this.db.select().from(orders).orderBy(desc(orders.createdAt)).limit(100);
-    return rows.map((o) => ({ ...view(o), email: o.email, createdAt: o.createdAt }));
+    return rows.map((o) => ({ ...view(o), email: o.email, createdAt: o.createdAt, refundFailed: o.refundFailed }));
+  }
+
+  @Post(":id/refund")
+  refund(@Param("id") id: string, @Body() body: unknown) {
+    const { restock } = z.object({ restock: z.boolean().default(false) }).parse(body ?? {});
+    return requestRefund(this.db, z.uuid().parse(id), restock);
   }
 }
 
@@ -58,8 +67,8 @@ const bus = await kafkaBus(env("KAFKA_BROKERS", "localhost:9092"));
 @Module({ controllers: [Orders, AdminOrders], providers: [{ provide: "DB", useValue: db }] })
 class App {}
 
-await consume(bus, "order", db, handlers);
+const flows = temporalOrchestrator(await temporalClient(), Number(env("ORDER_TIMEOUT_SECONDS", "900")));
+await runWorker("order", activities(db), fileURLToPath(new URL("./workflows.ts", import.meta.url)));
+await consume(bus, "order", db, handlers(flows), Infinity);
 startRelay(db, bus);
-const timeout = Number(env("ORDER_TIMEOUT_SECONDS", "900"));
-setInterval(() => requestExpirations(db, timeout).catch((e) => console.error("expiração", e)), 30_000);
 await serve(App, Number(process.env.PORT ?? 4004), { internal: true });

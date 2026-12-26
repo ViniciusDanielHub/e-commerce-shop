@@ -1,9 +1,7 @@
 export type Variant = { id: string; name: string; priceCents: number };
-export type Product = { id: string; slug: string; name: string; description: string; variants: Variant[] };
+export type Product = { id: string; slug: string; name: string; description: string; imageUrl: string | null; variants: Variant[] };
 export type CartItem = { variantId: string; quantity: number };
-export type Order = { id: string; status: "PENDING" | "PAID" | "CANCELLED"; totalCents: number };
-
-export const money = (cents: number) => new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(cents / 100);
+export type Order = { id: string; status: "PENDING" | "PAID" | "CANCELLED" | "REFUNDING" | "REFUNDED"; totalCents: number };
 
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(`/api${path}`, { ...init, headers: { "content-type": "application/json", ...init.headers } });

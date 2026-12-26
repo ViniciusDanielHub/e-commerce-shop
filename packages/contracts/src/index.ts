@@ -35,13 +35,33 @@ export type EventMap = {
   "order.created": { orderId: string; userId: string; email: string; cep: string; items: Item[]; totalCents: number; paymentToken: string; card?: Card };
   "order.paid": { orderId: string; userId: string; email: string };
   "order.cancelled": { orderId: string; userId: string; email: string };
-  "order.expire_requested": { orderId: string };
+  "order.refund_requested": { orderId: string; restock: boolean };
+  "order.refunded": { orderId: string; userId: string; email: string };
+  "order.refund_failed": { orderId: string };
   "shipment.shipped": { orderId: string; email: string; trackingCode: string };
   "product.updated": { productId: string };
-  "stock.reserved": { orderId: string };
-  "stock.rejected": { orderId: string };
   "payment.succeeded": { orderId: string };
   "payment.failed": { orderId: string; reason: string };
 };
 export type EventType = keyof EventMap;
 export type Event = { [K in EventType]: { id: string; type: K; data: EventMap[K] } }[EventType];
+
+/* ---- Temporal: cada serviço executa as suas atividades na própria fila ---- */
+export type Outcome = "succeeded" | "failed" | "pending";
+export type OrderActivities = {
+  markPaid(orderId: string): Promise<void>;
+  cancelOrder(orderId: string): Promise<void>;
+  completeRefund(orderId: string): Promise<void>;
+  failRefund(orderId: string): Promise<void>;
+};
+export type InventoryActivities = {
+  reserveStock(orderId: string, items: Item[]): Promise<boolean>;
+  commitStock(orderId: string): Promise<void>;
+  releaseStock(orderId: string): Promise<void>;
+  restock(orderId: string): Promise<void>;
+};
+export type PaymentActivities = {
+  chargeOrder(orderId: string): Promise<Outcome>;
+  expireCharge(orderId: string): Promise<Outcome>;
+  refundCharge(orderId: string): Promise<Outcome>;
+};

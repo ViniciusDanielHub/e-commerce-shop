@@ -1,12 +1,17 @@
 import { createHmac, randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import pg from "pg";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { fileURLToPath } from "node:url";
+import { TestWorkflowEnvironment } from "@temporalio/testing";
+import { Worker } from "@temporalio/worker";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { TOPIC, type Event } from "@shop/contracts";
 import { consume, flushOutbox, openDb, type Bus, type Db } from "@shop/platform";
 import * as order from "../services/order/src/domain.ts";
 import * as inventory from "../services/inventory/src/domain.ts";
 import * as payment from "../services/payment/src/domain.ts";
+import { temporalOrchestrator } from "../services/order/src/orchestrator.ts";
+import { detectStorage, sniff } from "../services/catalog/src/storage.ts";
 import * as shipping from "../services/shipping/src/domain.ts";
 import { fakeProvider, mercadoPagoProvider, stripeProvider, verifyMercadoPago, verifySignature, type Provider } from "../services/payment/src/provider.ts";
 
@@ -17,16 +22,24 @@ const subs: ((e: Event) => Promise<void>)[] = [];
 const bus: Bus = { publish: async (_k, e) => void queue.push(e), subscribe: async (_g, h) => void subs.push(h) };
 let odb: Db, idb: Db, pdb: Db;
 let charges = 0;
-const provider: Provider = (i) => { charges++; return fakeProvider(i); };
+let refundDeclines = false;
+const fakeSwitch = { get pending() { return false; } };
+const provider: Provider = async (i) => { charges++; return fakeSwitch.pending ? { status: "pending", ref: `p_${i.orderId}` } : fakeProvider(i); };
 const prices: order.Prices = async (ids) => new Map(ids.map((id) => [id, 5990]));
 
-/** Entrega tudo (cada evento DUAS vezes, para provar a idempotência). */
+let temporal: TestWorkflowEnvironment;
+const workers: { shutdown(): void }[] = [];
+const runs: Promise<void>[] = [];
+
+/** Entrega tudo (cada evento DUAS vezes) e espera os workflows terminarem. */
 async function drain() {
-  for (;;) {
+  for (let quiet = 0; quiet < 3;) {
     for (const db of [odb, idb, pdb]) await flushOutbox(db, bus);
     const e = queue.shift();
-    if (!e) return;
-    for (const h of subs) { await h(e); await h(e); }
+    if (e) { quiet = 0; for (const h of subs) { await h(e); await h(e); } continue; }
+    const { rows } = await odb.execute(sql`SELECT count(*)::int AS n FROM orders WHERE status IN ('PENDING', 'REFUNDING')`);
+    if (rows[0]!.n === 0) quiet++;
+    await new Promise((ok) => setTimeout(ok, 50));
   }
 }
 const buy = (variantId: string, token = "ok", key: string = randomUUID()) =>
@@ -49,12 +62,28 @@ beforeAll(async () => {
   idb = await open("inventory", inventory.SCHEMA);
   pdb = await open("payment", payment.SCHEMA);
   await admin.end();
-  await consume(bus, `order.${TOPIC}`, odb, order.handlers);
-  await consume(bus, "inventory", idb, inventory.handlers);
-  await consume(bus, "payment", pdb, payment.handlers(provider));
+  const path = process.env.TEMPORAL_CLI_PATH;
+  temporal = await TestWorkflowEnvironment.createLocal(path ? { server: { executable: { type: "existing-path", path } } } : {});
+  const run = async (taskQueue: string, activities: object, workflowsPath?: string) => {
+    const w = await Worker.create({ connection: temporal.nativeConnection, taskQueue, activities, workflowsPath });
+    workers.push(w);
+    runs.push(w.run());
+  };
+  await run("order", order.activities(odb), fileURLToPath(new URL("../services/order/src/workflows.ts", import.meta.url)));
+  await run("inventory", inventory.activities(idb));
+  await run("payment", payment.activities(pdb, { charge: provider,
+    refund: async ({ ref }) => ({ status: refundDeclines ? "failed" : "succeeded", ref: `re_${ref}` }) }));
+  await consume(bus, `order.${TOPIC}`, odb, order.handlers(temporalOrchestrator(temporal.client, 2)));
+  await consume(bus, "payment", pdb, payment.handlers);
+}, 120_000);
+
+afterAll(async () => {
+  for (const w of workers) w.shutdown();
+  await Promise.all(runs);
+  await temporal?.teardown();
 });
 
-describe("saga do checkout", () => {
+describe("checkout e reembolso", () => {
   it("clique duplo gera um pedido e uma cobrança", async () => {
     const key = randomUUID();
     const [a, b] = await Promise.all([buy(M, "ok", key), buy(M, "ok", key)]);
@@ -82,9 +111,8 @@ describe("saga do checkout", () => {
 
   it("reservas simultâneas em transações paralelas não vendem a mais", async () => {
     await idb.execute(sql`UPDATE stock SET on_hand = 3 WHERE variant_id = ${LAST}`);
-    await Promise.all(Array.from({ length: 10 }, () => idb.transaction((tx) =>
-      inventory.handlers["order.created"]!(tx, { orderId: randomUUID(), userId: "u", email: "u@x.com", cep: "01001000", totalCents: 1, paymentToken: "x",
-        items: [{ variantId: LAST, quantity: 1 }] }))));
+    const act = inventory.activities(idb);
+    await Promise.all(Array.from({ length: 10 }, () => act.reserveStock(randomUUID(), [{ variantId: LAST, quantity: 1 }])));
     expect(await stock(LAST)).toEqual({ on_hand: 3, reserved: 3 });
   });
 
@@ -109,21 +137,65 @@ describe("saga do checkout", () => {
     expect(verifySignature("{}", good, "outro")).toBe(false);
   });
 
-  it("pedido parado expira e devolve o estoque, sem cobrar", async () => {
+  it("cobrança pendente expira e devolve o estoque", async () => {
     await drain();
     await idb.execute(sql`UPDATE stock SET on_hand = 5, reserved = 0 WHERE variant_id = ${M}`);
-    const before = charges;
-    // o pagamento recebe o pedido, mas "perde" a reserva: simula um evento que sumiu
-    const o = await buy(M);
-    await flushOutbox(odb, bus);
-    const created = queue.shift()!;
-    for (const h of subs) await h(created);
-    await idb.execute(sql`DELETE FROM outbox WHERE key = ${o.id}`);
-    await order.requestExpirations(odb, 0);
+    const pending = vi.spyOn(fakeSwitch, "pending", "get").mockReturnValue(true);
+    const expired = await buy(M);
     await drain();
-    expect(await status(o.id)).toBe("CANCELLED");
-    expect(charges).toBe(before);
+    expect(await status(expired.id)).toBe("CANCELLED");
     expect(await stock(M)).toEqual({ on_hand: 5, reserved: 0 });
+    pending.mockRestore();
+  }, 20_000);
+
+  it("webhook confirma a cobrança pendente; reembolso recusado volta para PAGO", async () => {
+    await idb.execute(sql`UPDATE stock SET on_hand = 5, reserved = 0 WHERE variant_id = ${M}`);
+    const pending = vi.spyOn(fakeSwitch, "pending", "get").mockReturnValue(true);
+    const o = await buy(M);
+    const paid = async () => (await pdb.execute(sql`SELECT status FROM payments WHERE order_id = ${o.id}`)).rows[0]?.status;
+    while ((await paid()) !== "pending") { // ainda não usa drain: o workflow está esperando o webhook
+      await flushOutbox(odb, bus);
+      for (let e; (e = queue.shift());) for (const h of subs) await h(e);
+      await new Promise((ok) => setTimeout(ok, 20));
+    }
+    pending.mockRestore();
+    await payment.applyWebhook(pdb, "evt_ok", `p_${o.id}`, "succeeded");
+    await drain();
+    expect(await status(o.id)).toBe("PAID");
+    refundDeclines = true;
+    await order.requestRefund(odb, o.id, true);
+    await drain();
+    refundDeclines = false;
+    expect(await status(o.id)).toBe("PAID");
+    expect(await stock(M)).toEqual({ on_hand: 4, reserved: 0 });
+  }, 20_000);
+
+  it("reembolso estorna uma vez e devolve o estoque", async () => {
+    await idb.execute(sql`UPDATE stock SET on_hand = 5, reserved = 0 WHERE variant_id = ${M}`);
+    const o = await buy(M);
+    await drain();
+    await order.requestRefund(odb, o.id, true);
+    await order.requestRefund(odb, o.id, true);
+    await drain();
+    expect(await status(o.id)).toBe("REFUNDED");
+    expect(await stock(M)).toEqual({ on_hand: 5, reserved: 0 });
+    const r = await pdb.execute(sql`SELECT refund_status FROM payments WHERE order_id = ${o.id}`);
+    expect(r.rows[0]!.refund_status).toBe("succeeded");
+  });
+
+  it("não reembolsa pedido cancelado", async () => {
+    const o = await buy(M, "recusar");
+    await drain();
+    await expect(order.requestRefund(odb, o.id, false)).rejects.toMatchObject({ statusCode: 409 });
+  });
+
+  it("armazenamento de imagens é detectado e o tipo vem do conteúdo", () => {
+    expect(detectStorage({})).toBeNull();
+    expect(detectStorage({ CLOUDINARY_URL: "cloudinary://k:s@nuvem" })?.name).toBe("cloudinary");
+    expect(detectStorage({ S3_BUCKET: "b", S3_PUBLIC_URL: "https://cdn.x" })?.name).toBe("s3");
+    expect(() => detectStorage({ STORAGE_PROVIDER: "r2" })).toThrow();
+    expect(sniff(Buffer.from([0xff, 0xd8, 0xff, 0]))?.ext).toBe("jpg");
+    expect(sniff(Buffer.from("<svg/>"))).toBeNull();
   });
 
   it("evento que sempre falha vai para dead_letters", async () => {
@@ -141,14 +213,13 @@ describe("saga do checkout", () => {
 
   it("antifraude bloqueia sem chamar o provedor", async () => {
     let called = 0;
-    const h = payment.handlers(async (i) => { called++; return fakeProvider(i); }, undefined,
+    const act = payment.activities(pdb, { charge: async (i) => { called++; return fakeProvider(i); } },
       { maxAmountCents: 10_000, maxAttemptsPerHour: 2, maxDeclinesPerDay: 3 });
     const attempt = async (totalCents: number, userId: string) => {
       const orderId = randomUUID();
-      await pdb.transaction(async (tx) => {
-        await h["order.created"]!(tx, { orderId, userId, email: "f@x.com", cep: "01001000", items: [], totalCents, paymentToken: "ok" });
-        await h["stock.reserved"]!(tx, { orderId });
-      });
+      await pdb.transaction((tx) => payment.handlers["order.created"]!(tx,
+        { orderId, userId, email: "f@x.com", cep: "01001000", items: [], totalCents, paymentToken: "ok" }));
+      await act.chargeOrder(orderId);
       return (await pdb.execute(sql`SELECT status, token, decline_reason FROM payments WHERE order_id = ${orderId}`)).rows[0]!;
     };
     expect((await attempt(20_000, "rico")).status).toBe("failed");

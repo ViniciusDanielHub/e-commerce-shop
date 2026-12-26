@@ -1,13 +1,21 @@
-import type { ReactNode } from "react";
+import { Suspense, type ReactNode } from "react";
+import { NextIntlClientProvider } from "next-intl";
+import { getLocale, getTranslations } from "next-intl/server";
 import { Providers } from "./providers";
 import "./globals.css";
 
-export const metadata = { title: "Painel" };
+export async function generateMetadata() {
+  return { title: (await getTranslations("admin"))("title") };
+}
 
-export default function Layout({ children }: { children: ReactNode }) {
+export default async function Layout({ children }: { children: ReactNode }) {
   return (
-    <html lang="pt-BR">
-      <body><main className="mx-auto max-w-4xl space-y-8 p-4"><Providers>{children}</Providers></main></body>
+    <html lang={await getLocale()}>
+      <body>
+        <NextIntlClientProvider>
+          <main className="mx-auto max-w-4xl space-y-4 p-4"><Providers><Suspense>{children}</Suspense></Providers></main>
+        </NextIntlClientProvider>
+      </body>
     </html>
   );
 }

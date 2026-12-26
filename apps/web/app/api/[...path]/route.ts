@@ -15,7 +15,7 @@ async function handle(req: NextRequest, { params }: { params: Promise<{ path: st
   const target = path.startsWith("auth/") ? `/api/${path}` : `/v1/${path}`;
   const res = await fetch(gateway + target + req.nextUrl.search, {
     method: req.method, headers, cache: "no-store",
-    body: req.method === "GET" ? undefined : await req.text(),
+    body: req.method === "GET" ? undefined : await req.arrayBuffer(), // bytes intactos (upload de imagem)
   });
   const token = res.headers.get("set-auth-token");
   if (token) jar.set("session", token, { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", path: "/", maxAge: 604800 });

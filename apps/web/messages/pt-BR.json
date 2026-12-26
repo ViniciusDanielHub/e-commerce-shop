@@ -1,0 +1,51 @@
+{
+  "nav": {
+    "store": "Loja",
+    "cart": "Carrinho",
+    "signIn": "Entrar",
+    "language": "Idioma"
+  },
+  "home": {
+    "search": "Buscar produtos",
+    "empty": "Nenhum produto encontrado."
+  },
+  "product": {
+    "option": "Opção",
+    "add": "Adicionar ao carrinho",
+    "added": "Adicionado"
+  },
+  "cart": {
+    "loading": "Carregando…",
+    "empty": "Seu carrinho está vazio.",
+    "quantity": "Quantidade",
+    "cep": "CEP",
+    "shipping": "Frete: {price} ({days} dias úteis)",
+    "total": "Total: {price}",
+    "needCep": "Informe o CEP para pagar."
+  },
+  "payment": {
+    "checkCard": "Confira os dados do cartão",
+    "invalidCard": "Cartão inválido",
+    "pay": "Pagar",
+    "test": "Pagamento (ambiente de teste)",
+    "approved": "Cartão aprovado",
+    "declined": "Cartão recusado",
+    "finish": "Finalizar compra"
+  },
+  "order": {
+    "loading": "Carregando…",
+    "total": "Total: {price}",
+    "PENDING": "Processando…",
+    "PAID": "Pago",
+    "CANCELLED": "Cancelado (sem estoque ou pagamento recusado)",
+    "REFUNDING": "Reembolso em andamento",
+    "REFUNDED": "Reembolsado"
+  },
+  "auth": {
+    "signIn": "Entrar",
+    "signUp": "Criar conta",
+    "email": "E-mail",
+    "password": "Senha (mínimo 10)",
+    "haveAccount": "Já tenho conta"
+  }
+}

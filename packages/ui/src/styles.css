@@ -1,0 +1,40 @@
+@import "tailwindcss";
+@source "./components";
+
+:root {
+  --radius: 0.625rem;
+  --background: oklch(0.985 0.001 106);
+  --foreground: oklch(0.216 0.006 56);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.216 0.006 56);
+  --primary: oklch(0.216 0.006 56);
+  --primary-foreground: oklch(0.985 0.001 106);
+  --accent: oklch(0.955 0.003 48);
+  --muted-foreground: oklch(0.553 0.013 58);
+  --destructive: oklch(0.55 0.22 27);
+  --border: oklch(0.923 0.003 48);
+  --input: oklch(0.869 0.005 56);
+  --ring: oklch(0.709 0.01 56);
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+}
+
+@layer base {
+  * { border-color: var(--border); }
+  body { @apply bg-background text-foreground; }
+}

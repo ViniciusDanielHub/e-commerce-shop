@@ -8,11 +8,17 @@ import { ilike, eq, inArray } from "drizzle-orm";
 import { pgTable, text, uuid, integer } from "drizzle-orm/pg-core";
 import { CATALOG_PROTO, ProductBody } from "@shop/contracts";
 import { emit, env, kafkaBus, openDb, serve, startRelay, type Db } from "@shop/platform";
+import { createHash } from "node:crypto";
 import { SCHEMA } from "./schema.ts";
+import { detectStorage, sniff } from "./storage.ts";
+
+const MAX_IMAGE = 5 * 1024 * 1024;
+const storage = detectStorage();
+console.log(`imagens: ${storage?.name ?? "nenhum armazenamento configurado"}`);
 
 const products = pgTable("products", {
   id: uuid("id").primaryKey(), slug: text("slug").notNull(), name: text("name").notNull(),
-  description: text("description").notNull(),
+  description: text("description").notNull(), imageUrl: text("image_url"),
 });
 const variants = pgTable("variants", {
   id: uuid("id").primaryKey(), productId: uuid("product_id").notNull(), name: text("name").notNull(),
@@ -71,6 +77,24 @@ class AdminProducts {
   constructor(@Inject("DB") private db: Db) {}
   @Post() create(@Body() body: unknown) { return save(this.db, randomUUID(), body); }
   @Put(":id") update(@Param("id") id: string, @Body() body: unknown) { return save(this.db, z.uuid().parse(id), body); }
+
+  @Put(":id/image")
+  async image(@Param("id") param: string, @Body() body: unknown) {
+    const id = z.uuid().parse(param);
+    if (!storage) throw new HttpException("configure Cloudinary, R2 ou S3 no .env", 503);
+    if (!Buffer.isBuffer(body)) throw new HttpException("envie o arquivo da imagem", 415);
+    const kind = sniff(body);
+    if (!kind) throw new HttpException("use JPEG, PNG ou WebP", 415);
+    const [p] = await this.db.select({ id: products.id }).from(products).where(eq(products.id, id));
+    if (!p) throw new NotFoundException("produto não encontrado");
+    const hash = createHash("sha256").update(body).digest("hex").slice(0, 16);
+    const imageUrl = await storage.upload(`products/${id}/${hash}.${kind.ext}`, body, kind.type);
+    await this.db.transaction(async (tx) => {
+      await tx.update(products).set({ imageUrl }).where(eq(products.id, id));
+      await emit(tx, "product.updated", { productId: id });
+    });
+    return { imageUrl };
+  }
 }
 
 const db = await openDb(env("DATABASE_URL_CATALOG", "postgres://shop:shop@localhost:5432/catalog"), SCHEMA);
@@ -95,4 +119,7 @@ server.addService(proto.catalog.Catalog.service, {
 server.bindAsync(env("CATALOG_GRPC_BIND", "0.0.0.0:50051"), grpc.ServerCredentials.createInsecure(), (e) => { if (e) throw e; });
 
 startRelay(db, await kafkaBus(env("KAFKA_BROKERS", "localhost:9092")));
-await serve(App, Number(process.env.PORT ?? 4002), { internal: true });
+await serve(App, Number(process.env.PORT ?? 4002), {
+  internal: true,
+  setup: async (f) => f.addContentTypeParser(/^image\//, { parseAs: "buffer", bodyLimit: MAX_IMAGE }, (_r, body, done) => done(null, body)),
+});

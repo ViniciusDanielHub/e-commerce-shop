@@ -3,22 +3,23 @@ import { BadRequestException, Controller, Get, Headers, HttpCode, Inject, Module
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { consume, env, kafkaBus, openDb, serve, startRelay, type Db } from "@shop/platform";
-import { applyWebhook, handlers, SCHEMA } from "./domain.ts";
+import { runWorker } from "@shop/platform/temporal";
+import { activities, applyWebhook, handlers, SCHEMA } from "./domain.ts";
 import {
-  fakeProvider, mercadoPagoCancel, mercadoPagoGet, mercadoPagoProvider, stripeCancel, stripeProvider,
+  fakeProvider, fakeRefund, mercadoPagoRefund, stripeRefund, mercadoPagoCancel, mercadoPagoGet, mercadoPagoProvider, stripeCancel, stripeProvider,
   verifyMercadoPago, verifySignature,
 } from "./provider.ts";
 
 const name = z.enum(["fake", "stripe", "mercadopago"]).parse(env("PAYMENT_PROVIDER", "fake"));
 const setup = {
-  fake: () => ({ publicKey: "", charge: fakeProvider, cancel: undefined }),
+  fake: () => ({ publicKey: "", charge: fakeProvider, cancel: undefined, refund: fakeRefund }),
   stripe: () => {
     const key = env("STRIPE_SECRET_KEY");
-    return { publicKey: env("STRIPE_PUBLISHABLE_KEY"), charge: stripeProvider(key), cancel: stripeCancel(key) };
+    return { publicKey: env("STRIPE_PUBLISHABLE_KEY"), charge: stripeProvider(key), cancel: stripeCancel(key), refund: stripeRefund(key) };
   },
   mercadopago: () => {
     const key = env("MP_ACCESS_TOKEN");
-    return { publicKey: env("MP_PUBLIC_KEY"), charge: mercadoPagoProvider(key, process.env.MP_NOTIFICATION_URL || undefined), cancel: mercadoPagoCancel(key) };
+    return { publicKey: env("MP_PUBLIC_KEY"), charge: mercadoPagoProvider(key, process.env.MP_NOTIFICATION_URL || undefined), cancel: mercadoPagoCancel(key), refund: mercadoPagoRefund(key) };
   },
 }[name]();
 const limits = {
@@ -80,6 +81,7 @@ const bus = await kafkaBus(env("KAFKA_BROKERS", "localhost:9092"));
 @Module({ controllers: [Payments, Webhooks], providers: [{ provide: "DB", useValue: db }] })
 class App {}
 
-await consume(bus, "payment", db, handlers(setup.charge, setup.cancel, limits), Infinity);
+await runWorker("payment", activities(db, setup, limits));
+await consume(bus, "payment", db, handlers, Infinity);
 startRelay(db, bus);
 await serve(App, Number(process.env.PORT ?? 4006), { internal: true, open: ["/webhooks/stripe", "/webhooks/mercadopago"] });

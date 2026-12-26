@@ -2,6 +2,8 @@
 FROM node:24-slim
 WORKDIR /app
 RUN corepack enable
+# certificados para o worker do Temporal (TLS)
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY . .
 RUN pnpm install --frozen-lockfile
 ENV NODE_ENV=production

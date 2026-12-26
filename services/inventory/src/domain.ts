@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
-import { emit, type Handlers } from "@shop/platform";
-import type { Item } from "@shop/contracts";
+import type { Db } from "@shop/platform";
+import type { InventoryActivities, Item } from "@shop/contracts";
 
 export const SCHEMA = `
 CREATE TABLE IF NOT EXISTS stock (variant_id uuid PRIMARY KEY, on_hand int NOT NULL, reserved int NOT NULL DEFAULT 0,
@@ -13,8 +13,12 @@ INSERT INTO stock (variant_id, on_hand) VALUES
 
 class OutOfStock extends Error {}
 
-export const handlers: Handlers = {
-  async "order.created"(tx, { orderId, items }) {
+export const activities = (db: Db): InventoryActivities => ({
+  reserveStock: (orderId, items) => db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(4, hashtext(${orderId}))`);
+    const { rows } = await tx.execute(sql`SELECT status FROM reservations WHERE order_id = ${orderId}`);
+    if (rows[0]) return rows[0].status !== "rejected"; // atividade repetida
+    let ok = true;
     try {
       await tx.transaction(async (sp) => { // savepoint: ou reserva tudo, ou nada
         // ordem fixa evita deadlock entre pedidos concorrentes
@@ -27,21 +31,24 @@ export const handlers: Handlers = {
       });
     } catch (e) {
       if (!(e instanceof OutOfStock)) throw e;
-      return emit(tx, "stock.rejected", { orderId });
+      ok = false;
     }
-    await tx.execute(sql`INSERT INTO reservations VALUES (${orderId}, ${JSON.stringify(items)}::jsonb, 'held')`);
-    await emit(tx, "stock.reserved", { orderId });
-  },
-  "payment.succeeded": (tx, d) => settle(tx, d.orderId, "committed"),
-  "payment.failed": (tx, d) => settle(tx, d.orderId, "released"), // compensação da saga
-};
+    await tx.execute(sql`INSERT INTO reservations VALUES (${orderId}, ${JSON.stringify(items)}::jsonb, ${ok ? "held" : "rejected"})`);
+    return ok;
+  }),
+  commitStock: (orderId) => move(db, orderId, "held", "committed", -1, -1),
+  releaseStock: (orderId) => move(db, orderId, "held", "released", -1, 0),
+  restock: (orderId) => move(db, orderId, "committed", "returned", 0, 1),
+});
 
-async function settle(tx: Parameters<NonNullable<Handlers["order.paid"]>>[0], orderId: string, to: "committed" | "released") {
-  const { rows } = await tx.execute(sql`UPDATE reservations SET status = ${to}
-    WHERE order_id = ${orderId} AND status = 'held' RETURNING items`);
-  for (const i of (rows[0]?.items ?? []) as Item[]) {
-    const sold = to === "committed" ? i.quantity : 0;
-    await tx.execute(sql`UPDATE stock SET reserved = reserved - ${i.quantity}, on_hand = on_hand - ${sold}
-      WHERE variant_id = ${i.variantId}`);
-  }
+/** `reserved` e `onHand` são o sinal (-1, 0, 1) aplicado à quantidade de cada item. */
+async function move(db: Db, orderId: string, from: string, to: string, reserved: number, onHand: number) {
+  await db.transaction(async (tx) => {
+    const { rows } = await tx.execute(sql`UPDATE reservations SET status = ${to}
+      WHERE order_id = ${orderId} AND status = ${from} RETURNING items`);
+    for (const i of (rows[0]?.items ?? []) as Item[]) {
+      await tx.execute(sql`UPDATE stock SET reserved = reserved + ${reserved * i.quantity}::int,
+        on_hand = on_hand + ${onHand * i.quantity}::int WHERE variant_id = ${i.variantId}`);
+    }
+  });
 }

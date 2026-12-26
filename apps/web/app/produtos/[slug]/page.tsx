@@ -7,6 +7,7 @@ export default async function Page({ params }: { params: Promise<{ slug: string 
   if (!p) notFound();
   return (
     <article className="space-y-4">
+      {p.imageUrl && <img src={p.imageUrl} alt={p.name} className="aspect-square w-full max-w-md rounded-xl object-cover" />}
       <h1 className="text-2xl font-bold">{p.name}</h1>
       <p>{p.description}</p>
       <Buy variants={p.variants} />

@@ -1,0 +1,51 @@
+{
+  "nav": {
+    "store": "Store",
+    "cart": "Cart",
+    "signIn": "Sign in",
+    "language": "Language"
+  },
+  "home": {
+    "search": "Search products",
+    "empty": "No products found."
+  },
+  "product": {
+    "option": "Option",
+    "add": "Add to cart",
+    "added": "Added"
+  },
+  "cart": {
+    "loading": "Loading…",
+    "empty": "Your cart is empty.",
+    "quantity": "Quantity",
+    "cep": "Postal code (CEP)",
+    "shipping": "Shipping: {price} ({days} business days)",
+    "total": "Total: {price}",
+    "needCep": "Enter your CEP to pay."
+  },
+  "payment": {
+    "checkCard": "Check your card details",
+    "invalidCard": "Invalid card",
+    "pay": "Pay",
+    "test": "Payment (test mode)",
+    "approved": "Approved card",
+    "declined": "Declined card",
+    "finish": "Place order"
+  },
+  "order": {
+    "loading": "Loading…",
+    "total": "Total: {price}",
+    "PENDING": "Processing…",
+    "PAID": "Paid",
+    "CANCELLED": "Cancelled (out of stock or payment declined)",
+    "REFUNDING": "Refund in progress",
+    "REFUNDED": "Refunded"
+  },
+  "auth": {
+    "signIn": "Sign in",
+    "signUp": "Create account",
+    "email": "Email",
+    "password": "Password (min. 10)",
+    "haveAccount": "I already have an account"
+  }
+}
