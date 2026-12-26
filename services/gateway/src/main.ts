@@ -24,11 +24,19 @@ const flags = featureFlags();
 // vazio em desenvolvimento; em produção atrás do Cloudflare: cf-connecting-ip
 const clientIpHeader = process.env.CLIENT_IP_HEADER || undefined;
 
+// por IP e por minuto; só mude para teste de carga
+const limit = (name: string, fallback: number) => {
+  const n = Number(process.env[name] || fallback);
+  if (!Number.isInteger(n) || n < 1) throw new Error(`${name} precisa ser um inteiro positivo`);
+  return n;
+};
+const limits = { auth: limit("AUTH_RATE_LIMIT_MAX", 10), quote: limit("QUOTE_RATE_LIMIT_MAX", 30) };
+
 await serve(App, Number(process.env.PORT ?? 4000), {
   setup: async (f) => f.register(async (s) => {
-    await s.register(rateLimit, { max: 120, timeWindow: "1 minute", keyGenerator: (req) => clientIp(req, clientIpHeader) });
+    await s.register(rateLimit, { max: limit("RATE_LIMIT_MAX", 120), timeWindow: "1 minute", keyGenerator: (req) => clientIp(req, clientIpHeader) });
     s.removeAllContentTypeParsers();
     s.addContentTypeParser("*", { parseAs: "buffer" }, (_r, body, done) => done(null, body));
-    registerRoutes(s, { services, authenticate, admins, internalToken, flags, clientIpHeader });
+    registerRoutes(s, { services, authenticate, admins, internalToken, flags, clientIpHeader, limits });
   }),
 });

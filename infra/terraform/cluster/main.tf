@@ -31,7 +31,7 @@ provider "helm" {
 }
 
 resource "kubernetes_namespace_v1" "ns" {
-  for_each = toset(["argocd", "shop", "observability", "cloudflared"])
+  for_each = toset(["argocd", "shop", "observability", "cloudflared", "external-secrets", "openbao"])
 
   metadata {
     name = each.key
@@ -84,6 +84,35 @@ resource "helm_release" "argocd" {
   chart      = "argo-cd"
   version    = var.argocd_chart_version
   namespace  = kubernetes_namespace_v1.ns["argocd"].metadata[0].name
+}
+
+# lê o cofre e cria os Secrets; precisa existir antes do Argo CD aplicar os ExternalSecret
+resource "helm_release" "external_secrets" {
+  name       = "external-secrets"
+  repository = "https://charts.external-secrets.io"
+  chart      = "external-secrets"
+  version    = var.external_secrets_chart_version
+  namespace  = kubernetes_namespace_v1.ns["external-secrets"].metadata[0].name
+}
+
+# cofre: uma réplica com disco. Depois de instalar (e a cada reinício) precisa de unseal manual.
+resource "helm_release" "openbao" {
+  count = var.install_openbao ? 1 : 0
+
+  name       = "openbao"
+  repository = "https://openbao.github.io/openbao-helm"
+  chart      = "openbao"
+  version    = var.openbao_chart_version
+  namespace  = kubernetes_namespace_v1.ns["openbao"].metadata[0].name
+  # o pod só fica pronto depois do init/unseal; não espere por ele
+  wait = false
+
+  values = [yamlencode({
+    injector = { enabled = false }
+    server = {
+      dataStorage = { enabled = true, size = "2Gi" }
+    }
+  })]
 }
 
 # repositório privado: credencial só de leitura
@@ -143,6 +172,8 @@ resource "helm_release" "root_app" {
   depends_on = [
     helm_release.argocd,
     helm_release.envoy_gateway,
+    helm_release.external_secrets,
+    helm_release.openbao,
     kubernetes_secret_v1.repo,
     kubernetes_secret_v1.grafana_admin,
     kubernetes_secret_v1.cloudflared_token,

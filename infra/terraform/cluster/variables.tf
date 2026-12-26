@@ -45,3 +45,19 @@ variable "argocd_apps_chart_version" {
   type    = string
   default = "2.0.10"
 }
+
+variable "external_secrets_chart_version" {
+  type    = string
+  default = "2.13.0"
+}
+
+variable "install_openbao" {
+  description = "false se você já tem um OpenBao/Vault (ajuste o endereço em external-secrets.yaml)"
+  type        = bool
+  default     = true
+}
+
+variable "openbao_chart_version" {
+  type    = string
+  default = "0.30.9"
+}

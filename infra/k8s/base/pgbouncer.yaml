@@ -1,0 +1,43 @@
+# Pool de conexões entre os serviços e o PostgreSQL. O endereço e a senha do banco vêm do
+# Secret `pgbouncer-secrets`; os serviços apontam DATABASE_URL_* para pgbouncer:6432.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pgbouncer
+  labels: { app: pgbouncer }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: pgbouncer } }
+  template:
+    metadata:
+      labels: { app: pgbouncer }
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000 }
+      containers:
+        - name: pgbouncer
+          image: shop/pgbouncer:dev
+          ports:
+            - { name: postgres, containerPort: 6432 }
+          envFrom:
+            - secretRef: { name: pgbouncer-secrets }
+          readinessProbe: { tcpSocket: { port: postgres }, periodSeconds: 5 }
+          livenessProbe: { tcpSocket: { port: postgres }, periodSeconds: 20 }
+          resources:
+            requests: { cpu: 20m, memory: 32Mi }
+            limits: { memory: 128Mi }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts: [{ name: tmp, mountPath: /tmp }]
+      volumes:
+        - name: tmp
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pgbouncer
+spec:
+  selector: { app: pgbouncer }
+  ports:
+    - { name: postgres, port: 6432, targetPort: postgres }

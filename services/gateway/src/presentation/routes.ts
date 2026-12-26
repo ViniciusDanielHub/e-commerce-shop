@@ -4,12 +4,13 @@ import { features, type FlagName, type Flags } from "../application/flags.ts";
 import { clientIp } from "./client-ip.ts";
 
 export type Services = Record<"identity" | "catalog" | "cart" | "order" | "payment" | "shipping" | "search" | "inventory" | "recommendation" | "analytics", string>;
-export type GatewayDeps = { services: Services; authenticate: Authenticate; admins: Set<string>; internalToken: string; flags: Flags; clientIpHeader?: string };
+export type GatewayDeps = { services: Services; authenticate: Authenticate; admins: Set<string>; internalToken: string; flags: Flags; clientIpHeader?: string; limits?: { auth: number; quote: number } };
 /** Rota que pode ser desligada por flag; `off` é a resposta enquanto estiver desligada. */
 type Gate = { flag: FlagName; status: number; body: unknown };
 
 export function registerRoutes(s: FastifyInstance, deps: GatewayDeps) {
   const { identity, catalog, cart, order, payment, shipping, search, inventory, recommendation, analytics } = deps.services;
+  const limits = deps.limits ?? { auth: 10, quote: 30 };
   const proxy = (base: string, auth: Access, gate?: Gate) => async (req: FastifyRequest, reply: FastifyReply) => {
       // só repassa cabeçalhos conhecidos: o cliente não consegue forjar x-user-id
       const headers: Record<string, string> = { "x-internal-token": deps.internalToken, "x-client-ip": clientIp(req, deps.clientIpHeader) };
@@ -43,8 +44,8 @@ export function registerRoutes(s: FastifyInstance, deps: GatewayDeps) {
     reply.header("cache-control", "no-store");
     return features(deps.flags, user?.id);
   });
-  s.post("/api/auth/sign-in/email", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, proxy(identity, false));
-  s.post("/api/auth/sign-up/email", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, proxy(identity, false));
+  s.post("/api/auth/sign-in/email", { config: { rateLimit: { max: limits.auth, timeWindow: "1 minute" } } }, proxy(identity, false));
+  s.post("/api/auth/sign-up/email", { config: { rateLimit: { max: limits.auth, timeWindow: "1 minute" } } }, proxy(identity, false));
   s.get("/v1/products", proxy(catalog, false));
   s.get("/v1/products/:slug", proxy(catalog, false));
   s.get("/v1/products/:id/recommendations", proxy(recommendation, false, { flag: "recommendations", status: 200, body: [] }));
@@ -53,7 +54,7 @@ export function registerRoutes(s: FastifyInstance, deps: GatewayDeps) {
   s.put("/v1/cart/items", proxy(cart, true));
   s.post("/v1/orders", proxy(order, true, { flag: "checkout", status: 503, body: { message: "compras temporariamente desativadas, tente mais tarde" } }));
   s.get("/v1/orders/:id", proxy(order, true));
-  s.post("/v1/shipping/quote", { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, proxy(shipping, false));
+  s.post("/v1/shipping/quote", { config: { rateLimit: { max: limits.quote, timeWindow: "1 minute" } } }, proxy(shipping, false));
   s.get("/v1/search", proxy(search, false, { flag: "search", status: 503, body: { message: "busca desativada" } }));
   s.get("/v1/admin/products", proxy(catalog, "admin"));
   s.post("/v1/admin/products", proxy(catalog, "admin"));

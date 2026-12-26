@@ -6,6 +6,11 @@ services:
     ports: ["127.0.0.1:5432:5432"]
     volumes: ["./infra/init.sql:/docker-entrypoint-initdb.d/init.sql:ro", "pg:/var/lib/postgresql/data"]
     healthcheck: { test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "shop"], interval: 3s, retries: 20 }
+  pgbouncer: # os serviços falam com o banco por aqui (127.0.0.1:6432)
+    build: ./infra/pgbouncer
+    environment: { DB_HOST: postgres, DB_USER: shop, DB_PASSWORD: shop, SERVER_TLS_SSLMODE: disable }
+    ports: ["127.0.0.1:6432:6432"]
+    depends_on: { postgres: { condition: service_healthy } }
   redis:
     image: valkey/valkey:8
     ports: ["127.0.0.1:6379:6379"]

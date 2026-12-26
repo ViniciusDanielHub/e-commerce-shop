@@ -2,14 +2,15 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: shop
 # Banco, Redis, Kafka, OpenSearch, ClickHouse e Temporal: use serviços gerenciados e ajuste os endereços abaixo.
-# O Secret `shop-secrets` é criado fora do Git (veja secrets.example.env).
-resources: [namespace.yaml, ../../base, ../../platform, envoy-proxy.yaml]
+# Os Secrets vêm do cofre (external-secrets.yaml); os valores nunca entram no Git.
+resources: [namespace.yaml, ../../base, ../../platform, envoy-proxy.yaml, external-secrets.yaml]
 patches:
   - path: config.yaml
   - path: envoy-gateway.yaml
   - path: hosts.yaml
 # troque pelo seu registro e pela versão publicada
 images:
+  - { name: shop/pgbouncer, newName: ghcr.io/SEU-USUARIO/shop-pgbouncer, newTag: "1.0.0" }
   - { name: shop/gateway, newName: ghcr.io/SEU-USUARIO/shop-gateway, newTag: "1.0.0" }
   - { name: shop/identity, newName: ghcr.io/SEU-USUARIO/shop-identity, newTag: "1.0.0" }
   - { name: shop/catalog, newName: ghcr.io/SEU-USUARIO/shop-catalog, newTag: "1.0.0" }

@@ -5,3 +5,7 @@ node_modules
 .env
 .git
 infra/terraform
+infra/k8s/overlays/production/*.env
+vault-init*.json
+test-results
+playwright-report

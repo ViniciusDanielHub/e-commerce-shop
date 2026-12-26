@@ -5,6 +5,13 @@ node_modules
 *.tsbuildinfo
 next-env.d.ts
 infra/k8s/overlays/production/secrets.env
+infra/k8s/overlays/production/pgbouncer.env
+# cofre: chaves de unseal e token root nunca vão para o Git
+vault-init*.json
+# saídas de teste
+test-results/
+playwright-report/
+pacts/
 # Terraform: o estado guarda segredos
 **/.terraform/
 *.tfstate

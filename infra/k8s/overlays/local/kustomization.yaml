@@ -6,18 +6,25 @@ resources: [namespace.yaml, ../../base, infra.yaml]
 secretGenerator:
   - name: shop-secrets
     literals:
-      - DATABASE_URL_IDENTITY=postgres://shop:shop@postgres:5432/identity
-      - DATABASE_URL_CATALOG=postgres://shop:shop@postgres:5432/catalog
-      - DATABASE_URL_ORDER=postgres://shop:shop@postgres:5432/orders
-      - DATABASE_URL_INVENTORY=postgres://shop:shop@postgres:5432/inventory
-      - DATABASE_URL_PAYMENT=postgres://shop:shop@postgres:5432/payment
-      - DATABASE_URL_SHIPPING=postgres://shop:shop@postgres:5432/shipping
-      - DATABASE_URL_NOTIFICATION=postgres://shop:shop@postgres:5432/notification
-      - DATABASE_URL_RECOMMENDATION=postgres://shop:shop@postgres:5432/recommendation
+      - DATABASE_URL_IDENTITY=postgres://shop:shop@pgbouncer:6432/identity
+      - DATABASE_URL_CATALOG=postgres://shop:shop@pgbouncer:6432/catalog
+      - DATABASE_URL_ORDER=postgres://shop:shop@pgbouncer:6432/orders
+      - DATABASE_URL_INVENTORY=postgres://shop:shop@pgbouncer:6432/inventory
+      - DATABASE_URL_PAYMENT=postgres://shop:shop@pgbouncer:6432/payment
+      - DATABASE_URL_SHIPPING=postgres://shop:shop@pgbouncer:6432/shipping
+      - DATABASE_URL_NOTIFICATION=postgres://shop:shop@pgbouncer:6432/notification
+      - DATABASE_URL_RECOMMENDATION=postgres://shop:shop@pgbouncer:6432/recommendation
       - INTERNAL_TOKEN=dev-internal-token
       - BETTER_AUTH_SECRET=somente-local-troque-em-producao-000000
       - CLICKHOUSE_USER=shop
       - CLICKHOUSE_PASSWORD=shop
+  - name: pgbouncer-secrets
+    literals:
+      - DB_HOST=postgres
+      - DB_USER=shop
+      - DB_PASSWORD=shop
+      # o PostgreSQL local não tem TLS
+      - SERVER_TLS_SSLMODE=disable
 patches:
   - patch: |
       apiVersion: v1

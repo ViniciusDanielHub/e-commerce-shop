@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        name: [gateway, identity, catalog, cart, order, inventory, payment, shipping, notification, search, recommendation, analytics, web, admin]
+        name: [gateway, identity, catalog, cart, order, inventory, payment, shipping, notification, search, recommendation, analytics, web, admin, pgbouncer]
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
@@ -26,10 +26,11 @@ jobs:
         run: |
           image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/shop-$NAME:${VERSION#v}"
           case $NAME in
-            web|admin) args="-f infra/Dockerfile.next --build-arg APP=$NAME" ;;
-            *) args="-f infra/Dockerfile --build-arg SERVICE=$NAME" ;;
+            web|admin) args="-f infra/Dockerfile.next --build-arg APP=$NAME ." ;;
+            pgbouncer) args="infra/pgbouncer" ;;
+            *) args="-f infra/Dockerfile --build-arg SERVICE=$NAME ." ;;
           esac
-          docker buildx build $args -t "$image" --push .
+          docker buildx build $args -t "$image" --push
   deploy:
     needs: images
     runs-on: ubuntu-latest
@@ -42,7 +43,7 @@ jobs:
         run: |
           curl -sfL https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv5.7.1/kustomize_v5.7.1_linux_amd64.tar.gz | tar xz -C /tmp
           cd infra/k8s/overlays/production
-          for n in gateway identity catalog cart order inventory payment shipping notification search recommendation analytics web admin; do
+          for n in gateway identity catalog cart order inventory payment shipping notification search recommendation analytics web admin pgbouncer; do
             /tmp/kustomize edit set image "shop/$n=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/shop-$n:${VERSION#v}"
           done
           git config user.name "github-actions[bot]"

@@ -19,9 +19,16 @@ CREATE TABLE IF NOT EXISTS dead_letters (event_id uuid PRIMARY KEY, event jsonb 
   created_at timestamptz NOT NULL DEFAULT now());
 `;
 
+/** Sem o `on("error")`, uma conexão ociosa derrubada (PgBouncer ou banco reiniciando) encerra o processo. */
+export function newPool(url: string) {
+  const pool = new pg.Pool({ connectionString: url });
+  pool.on("error", (e) => console.error("conexão ociosa com o banco perdida", e.message));
+  return pool;
+}
+
 /** Cria o pool e aplica o esquema do serviço (protegido por lock, seguro com várias réplicas). */
 export async function openDb(url: string, schema: string): Promise<Db> {
-  const pool = new pg.Pool({ connectionString: url });
+  const pool = newPool(url);
   const c = await pool.connect();
   try {
     await c.query("BEGIN");

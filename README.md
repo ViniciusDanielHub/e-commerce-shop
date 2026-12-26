@@ -11,6 +11,9 @@ Precisa de Node 22+ (alvo: 24), pnpm e Docker.
     docker compose up -d --wait
     pnpm dev
 
+Os serviços acessam o banco pelo PgBouncer (porta 6432). Se o seu `.env` já existia, o `pnpm dev` acrescenta as
+linhas `DATABASE_URL_*`: rode `docker compose up -d --wait` de novo para subir o PgBouncer.
+
 Painel: http://localhost:3001. Crie uma conta na loja, entre no painel com ela, copie o id mostrado
 para `ADMIN_USER_IDS` no `.env` e reinicie o `pnpm dev`.
 
@@ -18,11 +21,47 @@ Loja: http://localhost:3000 (crie uma conta, adicione ao carrinho, finalize).
 API: http://localhost:4000. O Kafka pode levar alguns segundos; se um serviço cair na partida, rode `pnpm dev` de novo.
 
 ## Testes
-`pnpm test` precisa só de um PostgreSQL (o do compose serve). Os testes sobem um servidor Temporal próprio, baixado na primeira
-execução (ou use o seu binário com `TEMPORAL_CLI_PATH`).
+| comando | o que cobre | precisa de |
+|---|---|---|
+| `pnpm test` | unitários, saga (Temporal) e contratos Pact | PostgreSQL (`ClickHouse` opcional) |
+| `pnpm test:contract` | só os contratos | nada |
+| `pnpm test:integration` | PgBouncer, PostgreSQL e Valkey reais (Testcontainers) | Docker |
+| `pnpm test:e2e` | compra aprovada e recusada no navegador (Playwright) | PostgreSQL, PgBouncer, Redis, Temporal |
+| `pnpm test:load` | vitrine e checkout (k6) | serviços no ar e o [k6](https://k6.io) instalado |
 
-Sem Kafka, com PostgreSQL, Redis e Temporal no ar: `pnpm exec tsx scripts/all-in-one.ts` e, em outro terminal,
-`./scripts/smoke.sh` (faz uma compra aprovada e uma recusada).
+A saga sobe um servidor Temporal próprio, baixado na primeira execução (ou use `TEMPORAL_CLI_PATH`).
+
+**Contratos (Pact)**, em `tests/contract`: shipping, search e recommendation → catalog; order → shipping. O consumidor
+usa o cliente HTTP real e o provedor é verificado com os controllers reais. Os arquivos saem em `pacts/`; não há
+Pact Broker (tudo está no mesmo repositório). gRPC (preço) e eventos não têm contrato.
+
+**E2E:**
+
+    docker compose up -d --wait postgres pgbouncer redis temporal
+    pnpm exec playwright install chromium   # uma vez
+    pnpm test:e2e
+
+Sem Kafka no ar: os serviços sobem num processo só (`scripts/all-in-one.ts`). Feche o `pnpm dev` antes, ou o teste
+reaproveita o que estiver nas portas 3000 e 4000. Cada execução consome estoque; `docker compose down -v` zera.
+
+**Carga:** o gateway limita por IP, então suba os serviços com limites altos, só em ambiente de teste:
+
+    AUTH_RATE_LIMIT_MAX=1000 RATE_LIMIT_MAX=1000000 QUOTE_RATE_LIMIT_MAX=1000000 pnpm exec tsx scripts/all-in-one.ts
+    pnpm test:load                                   # fumaça
+    k6 run -e PROFILE=load tests/load/loja.js        # 30 visitantes e 5 compras/s
+
+Teste de fumaça sem navegador: `./scripts/smoke.sh`.
+
+## PgBouncer
+`infra/pgbouncer` (imagem própria, pacote do Debian), em modo `transaction`: no código, nada de estado de sessão
+(`SET`, `LISTEN`, `pg_advisory_lock` sem `xact`, prepared statements nomeados). No Kubernetes são 2 réplicas com 5
+conexões por banco cada (80 no total): confira o `max_connections` do seu PostgreSQL antes de aumentar
+`DEFAULT_POOL_SIZE` ou as réplicas. Ainda há um único usuário de banco para todos os serviços.
+
+## Cofre de segredos
+Em produção os Secrets `shop-secrets` e `pgbouncer-secrets` são criados pelo External Secrets Operator a partir do
+OpenBao (`infra/k8s/overlays/production/external-secrets.yaml`). No Git ficam só os caminhos. No desenvolvimento e
+no kind continuam valores de exemplo, sem cofre.
 
 ## Como funciona
     web, admin (Next.js, BFF) -> gateway -> identity | catalog | cart | order | payment | inventory | shipping | search
@@ -119,12 +158,30 @@ no Cloudflare, o repositório no GitHub e bancos/Redis/Kafka/OpenSearch/ClickHou
        cd ../cluster && cp terraform.tfvars.example terraform.tfvars                    # preencha
        terraform init && terraform apply
 
-5. Segredos da aplicação, fora do Git e do estado do Terraform:
+5. Cofre. Inicialize e abra o OpenBao (guarde as chaves e o token root **fora do Git**):
 
-       kubectl -n shop create secret generic shop-secrets --from-env-file=secrets.env
+       kubectl -n openbao exec -ti openbao-0 -- bao operator init      # uma vez: mostra 5 chaves e o token root
+       kubectl -n openbao exec -ti openbao-0 -- bao operator unseal    # 3 vezes, com chaves diferentes
+
+   Depois grave os segredos (precisa do CLI `bao`):
+
+       cd infra/k8s/overlays/production
+       cp secrets.example.env secrets.env && cp pgbouncer.example.env pgbouncer.env   # preencha os dois
+       cd -
+       kubectl -n openbao port-forward svc/openbao 8200 &
+       BAO_ADDR=http://127.0.0.1:8200 BAO_TOKEN=<token root> node scripts/vault-setup.mjs
+
+   Apague os `.env` depois. Se você já tinha criado o `shop-secrets` à mão, remova-o
+   (`kubectl -n shop delete secret shop-secrets`) para o External Secrets assumir.
+   Trocou um segredo? Rode o script de novo (o cluster lê a cada 1 h) e
+   `kubectl -n shop rollout restart deployment`.
 
 Cuidados:
 - O estado do Terraform guarda o token do túnel e a senha do Grafana: use um backend remoto com acesso restrito.
+- **O OpenBao volta selado a cada reinício do pod**: os Secrets já criados continuam valendo, mas não atualizam até
+  o unseal. Para produção séria, configure auto-unseal (KMS), alta disponibilidade, backup e TLS (aqui o tráfego até
+  o cofre é HTTP dentro do cluster). Ou use um cofre gerenciado: `install_openbao = false`.
+- O token root serve só para a configuração inicial; revogue-o depois.
 - TLS e rulesets valem para a zona inteira. Se ela já tem regras de cache ou de rate limit, importe antes.
 - Depois de mudar o ConfigMap `shop-config`, rode `kubectl -n shop rollout restart deployment`.
 - `CLIENT_IP_HEADER` só é seguro enquanto a única entrada for o túnel. As chamadas feitas pelo servidor do Next
@@ -159,7 +216,8 @@ Pix e boleto não estão implementados. As telas de cartão e as APIs reais aind
   barramento em memória no lugar do Kafka. Painel: produto, estoque e envio pela API.
 
 ## O que ainda NÃO está pronto
-- Kafka, OpenSearch, docker-compose, Stripe e Resend nunca foram executados.
+- Kafka, OpenSearch, Stripe e Resend nunca foram executados.
+- External Secrets e OpenBao nunca foram aplicados num cluster de verdade.
 - Terraform, Argo CD, Cloudflare, os manifests de observabilidade no cluster e o Grafana ainda não foram aplicados de verdade.
 - Upload para Cloudinary, R2 e S3 e estorno no Stripe/Mercado Pago ainda não foram testados com chaves.
 - Reembolso é só total. Imagem antiga não é apagada do armazenamento. Mensagens de erro da API são só em português.
@@ -169,6 +227,5 @@ Pix e boleto não estão implementados. As telas de cartão e as APIs reais aind
 - Excluir produto é exclusão lógica: os pedidos antigos continuam íntegros.
 
 ## Falta
-Sentry, Alertmanager, OpenAPI, PgBouncer,
-app Expo,
-Playwright, Testcontainers, Pact, k6.
+Sentry, Alertmanager, OpenAPI,
+app Expo.

@@ -10,8 +10,9 @@ CTX="--context kind-$CLUSTER" # nunca aplica em outro cluster por engano
 for s in gateway identity catalog cart order inventory payment shipping notification search recommendation analytics; do
   docker build -q -f infra/Dockerfile --build-arg SERVICE=$s -t shop/$s:dev .
 done
+docker build -q -t shop/pgbouncer:dev infra/pgbouncer
 for a in web admin; do docker build -q -f infra/Dockerfile.next --build-arg APP=$a -t shop/$a:dev .; done
-for n in gateway identity catalog cart order inventory payment shipping notification search recommendation analytics web admin; do
+for n in gateway identity catalog cart order inventory payment shipping notification search recommendation analytics web admin pgbouncer; do
   kind load docker-image shop/$n:dev --name $CLUSTER
 done
 
