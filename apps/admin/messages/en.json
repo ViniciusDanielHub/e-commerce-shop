@@ -17,7 +17,6 @@
     "name": "Name",
     "slug": "product-slug",
     "description": "Description",
-    "variant": "Variant (e.g. One size)",
     "price": "Price (BRL)",
     "create": "Create",
     "tracking": "Tracking code",
@@ -34,6 +33,19 @@
     "PAID": "Paid",
     "CANCELLED": "Cancelled",
     "REFUNDING": "Refunding",
-    "REFUNDED": "Refunded"
+    "REFUNDED": "Refunded",
+    "edit": "Edit",
+    "delete": "Delete",
+    "confirmDelete": "Delete {name}",
+    "save": "Save",
+    "cancel": "Cancel",
+    "addVariant": "Add variant",
+    "removeVariant": "Remove variant",
+    "variantName": "Variant",
+    "weight": "Weight (g)",
+    "width": "Width (cm)",
+    "height": "Height (cm)",
+    "length": "Length (cm)",
+    "parcelHint": "Weight and size of the packed product: they set the shipping price."
   }
 }

@@ -7,9 +7,9 @@ import { z } from "zod";
 import { fileURLToPath } from "node:url";
 import { runWorker, temporalClient } from "@shop/platform/temporal";
 import { temporalOrchestrator } from "./orchestrator.ts";
-import { CATALOG_PROTO, CheckoutBody } from "@shop/contracts";
+import { CATALOG_PROTO, CheckoutBody, type ShippingOption } from "@shop/contracts";
 import { consume, env, kafkaBus, openDb, serve, startRelay, type Db } from "@shop/platform";
-import { activities, createOrder, handlers, orders, requestRefund, SCHEMA, view, type Prices, type Quote } from "./domain.ts";
+import { activities, CheckoutError, createOrder, handlers, orders, requestRefund, SCHEMA, view, type Prices, type Quote } from "./domain.ts";
 
 const proto = grpc.loadPackageDefinition(loader.loadSync(CATALOG_PROTO, { keepCase: true })) as any;
 const catalog = new proto.catalog.Catalog(env("CATALOG_GRPC_URL", "localhost:50051"), grpc.credentials.createInsecure());
@@ -17,12 +17,13 @@ const prices: Prices = (ids) =>
   new Promise((ok, fail) => catalog.GetVariants({ ids }, { deadline: Date.now() + 3000 }, (e: Error | null, r: any) =>
     e ? fail(e) : ok(new Map((r.variants ?? []).map((v: any) => [v.id, v.price_cents])))));
 
-const quote: Quote = async (cep, units) => {
-  const res = await fetch(`${env("SHIPPING_URL", "http://localhost:4007")}/shipping/quote?cep=${cep}&units=${units}`, {
-    headers: { "x-internal-token": env("INTERNAL_TOKEN", "dev-internal-token") }, signal: AbortSignal.timeout(3000),
+const quote: Quote = async (cep, items) => {
+  const res = await fetch(`${env("SHIPPING_URL", "http://localhost:4007")}/shipping/quote`, {
+    method: "POST", body: JSON.stringify({ cep, items }), signal: AbortSignal.timeout(9000),
+    headers: { "content-type": "application/json", "x-internal-token": env("INTERNAL_TOKEN", "dev-internal-token") },
   });
-  if (!res.ok) throw new Error(`frete ${res.status}`);
-  return ((await res.json()) as { priceCents: number }).priceCents;
+  if (!res.ok) throw new CheckoutError(((await res.json()) as { message: string }).message, res.status);
+  return ((await res.json()) as { options: ShippingOption[] }).options;
 };
 
 @Controller("admin/orders")

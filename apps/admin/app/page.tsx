@@ -9,18 +9,17 @@ import { Input } from "@shop/ui/components/input";
 import { Label } from "@shop/ui/components/label";
 import { LocaleSwitcher } from "@shop/ui/components/locale-switcher";
 import { NativeSelect } from "@shop/ui/components/native-select";
+import { ProductForm, type Product } from "./product-form";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@shop/ui/components/tabs";
 
-type Variant = { id: string; name: string; priceCents: number };
-type Product = { id: string; slug: string; name: string; description: string; imageUrl: string | null; variants: Variant[] };
 type Stock = { variantId: string; onHand: number; reserved: number };
 const STATUSES = ["PENDING", "PAID", "CANCELLED", "REFUNDING", "REFUNDED"] as const;
 const TABS = ["products", "shipments", "orders"] as const;
 type Order = { id: string; status: (typeof STATUSES)[number]; email: string; totalCents: number; refundFailed: boolean };
-type Shipment = { orderId: string; email: string; cep: string; status: string; trackingCode: string | null };
+type Shipment = { orderId: string; email: string; cep: string; status: string; service: string | null; trackingCode: string | null };
 
 async function api<T>(path: string, method = "GET", body?: unknown): Promise<T> {
-  const res = await fetch(`/api${path}`, { method, headers: { "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+  const res = await fetch(`/api${path}`, { method, headers: body ? { "content-type": "application/json" } : undefined, body: body ? JSON.stringify(body) : undefined });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.message ?? "erro");
   return data as T;
@@ -38,6 +37,8 @@ export default function Admin() {
   const [tab, setTab] = useQueryState("tab", parseAsStringLiteral(TABS).withDefault("products"));
   const [status, setStatus] = useQueryState("status", parseAsStringLiteral(STATUSES));
   const [refunding, setRefunding] = useState("");
+  const [editing, setEditing] = useState("");
+  const [deleting, setDeleting] = useState("");
   const options = { retry: false, refetchInterval: 5000 };
   const orders = useQuery({ queryKey: ["orders"], queryFn: () => api<Order[]>("/admin/orders"), ...options });
   const products = useQuery({ queryKey: ["products"], queryFn: () => api<Product[]>("/admin/products"), ...options });
@@ -85,10 +86,21 @@ export default function Admin() {
               <div className="flex flex-wrap items-center gap-3">
                 {p.imageUrl ? <img src={p.imageUrl} alt="" className="size-14 rounded-md object-cover" /> : <div className="bg-accent size-14 rounded-md" />}
                 <h2 className="mr-auto font-semibold">{p.name}</h2>
+                <Button size="sm" variant="outline" onClick={() => setEditing(editing === p.id ? "" : p.id)}>{t("edit")}</Button>
+                {deleting === p.id ? (
+                  <>
+                    <Button size="sm" variant="destructive" onClick={() => { send(`/admin/products/${p.id}`, "DELETE", undefined); setDeleting(""); }}>{t("confirmDelete", { name: p.name })}</Button>
+                    <Button size="sm" variant="ghost" onClick={() => setDeleting("")}>{t("cancel")}</Button>
+                  </>
+                ) : <Button size="sm" variant="ghost" onClick={() => setDeleting(p.id)}>{t("delete")}</Button>}
                 <Input type="file" accept="image/jpeg,image/png,image/webp" className="w-64" disabled={upload.isPending}
                   aria-label={t("image", { name: p.name })}
                   onChange={(e) => { const file = e.target.files?.[0]; if (file) upload.mutate({ id: p.id, file }); e.target.value = ""; }} />
               </div>
+              {editing === p.id && (
+                <ProductForm product={p} busy={run.isPending} onCancel={() => setEditing("")}
+                  onSave={async (body) => { await run.mutateAsync({ path: `/admin/products/${p.id}`, method: "PUT", body }); setEditing(""); }} />
+              )}
               {p.variants.map((v) => {
                 const item = stock.data?.find((x) => x.variantId === v.id);
                 return (
@@ -102,26 +114,17 @@ export default function Admin() {
               })}
             </section>
           ))}
-          <form className="flex flex-wrap gap-2" onSubmit={(e) => {
-            const f = fields(e);
-            send("/admin/products", "POST", { slug: f.slug, name: f.name, description: f.description,
-              variants: [{ name: f.variant, priceCents: Math.round(Number(f.price) * 100) }] });
-          }}>
-            <h2 className="w-full text-xl font-bold">{t("newProduct")}</h2>
-            <Input className="w-48" name="name" placeholder={t("name")} required />
-            <Input className="w-48" name="slug" placeholder={t("slug")} required pattern="[a-z0-9\-]{2,80}" />
-            <Input className="w-48" name="description" placeholder={t("description")} />
-            <Input className="w-48" name="variant" placeholder={t("variant")} required />
-            <Input className="w-32" name="price" type="number" step="0.01" min="0.01" placeholder={t("price")} required />
-            <Button>{t("create")}</Button>
-          </form>
+          <section className="space-y-2">
+            <h2 className="text-xl font-bold">{t("newProduct")}</h2>
+            <ProductForm busy={run.isPending} onSave={(body) => run.mutateAsync({ path: "/admin/products", method: "POST", body })} />
+          </section>
         </TabsContent>
 
         <TabsContent value="shipments">
           {shipments.data?.map((s) => (
             <form key={s.orderId} className="flex items-center gap-2"
               onSubmit={(e) => send(`/admin/shipments/${s.orderId}/ship`, "POST", fields(e))}>
-              <span className="mr-auto">{s.email} - CEP {s.cep}</span>
+              <span className="mr-auto">{s.email} - CEP {s.cep}{s.service && ` - ${s.service}`}</span>
               {s.status === "shipped" ? <Badge variant="secondary">{t("shipped", { code: s.trackingCode ?? "" })}</Badge>
                 : <><Input className="w-48" name="trackingCode" placeholder={t("tracking")} required minLength={3} /><Button size="sm">{t("ship")}</Button></>}
             </form>

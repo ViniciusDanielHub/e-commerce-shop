@@ -38,6 +38,12 @@ Sem Kafka, com PostgreSQL, Redis e Temporal no ar: `pnpm exec tsx scripts/all-in
 Workflows em http://localhost:8233. Ao atualizar de uma versão sem Temporal, não deixe pedidos
 PENDING: eles não têm workflow. Limpe o Kafka ou suba o banco do zero.
 
+## Frete
+Com `MELHORENVIO_TOKEN`, `MELHORENVIO_CONTACT_EMAIL` e `SHIPPING_ORIGIN_CEP` a cotação é real (Melhor Envio:
+Correios, Jadlog e outras). Comece no sandbox (`MELHORENVIO_ENV=sandbox`). Cadastre no painel o peso e as
+medidas de cada variação já embalada; os valores padrão (300 g, 15×5×20 cm) são só um ponto de partida.
+A compra da etiqueta continua manual.
+
 ## Imagens
 No painel, escolha o arquivo no produto (JPEG, PNG ou WebP até 5 MB). Preencha no `.env` um destes:
 `CLOUDINARY_URL` (ou as três variáveis); `R2_*`; ou `S3_BUCKET` + `S3_PUBLIC_URL` (CloudFront).
@@ -64,7 +70,8 @@ Pix e boleto não estão implementados. As telas de cartão e as APIs reais aind
 - Antes de produção: TLS no gRPC, um usuário de banco por serviço, verificação de e-mail,   limite de requisições por IP real do cliente, migrações versionadas, métricas e alertas
   (`dead_letters` é consultada à mão). Cobrança que falha sempre continua travando a partição, de propósito.
 - A indexação da busca lê só os primeiros 200 resultados do catálogo (falta paginação).
-- Frete é uma tabela fictícia. O painel não edita nem remove produtos (a API já permite editar).
+- A cotação do Melhor Envio não foi testada com token real; a compra de etiqueta não está integrada.
+- Excluir produto é exclusão lógica: os pedidos antigos continuam íntegros.
 
 ## Falta
 OpenTelemetry/Grafana/Sentry, OpenAPI, PgBouncer,

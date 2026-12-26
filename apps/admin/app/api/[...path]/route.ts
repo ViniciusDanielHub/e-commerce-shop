@@ -25,4 +25,4 @@ async function handle(req: NextRequest, { params }: { params: Promise<{ path: st
   }
   return new Response(res.body, { status: res.status, headers: { "content-type": res.headers.get("content-type") ?? "application/json" } });
 }
-export { handle as GET, handle as POST, handle as PUT };
+export { handle as GET, handle as POST, handle as PUT, handle as DELETE };

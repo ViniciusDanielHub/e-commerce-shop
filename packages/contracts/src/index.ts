@@ -19,20 +19,31 @@ export const CheckoutBody = z.object({
   paymentToken: z.string().min(1).max(200),
   card: Card.optional(),
   cep: z.string().regex(/^\d{8}$/, "CEP com 8 dígitos"),
+  shippingOption: z.string().min(1).max(40),
+  /** O valor que o cliente viu. O servidor recalcula e recusa se tiver mudado. */
+  shippingCents: z.int().min(0),
 });
+
+export const QuoteBody = CheckoutBody.pick({ cep: true, items: true });
+export type ShippingOption = { id: string; name: string; priceCents: number; days: number };
+/** Peso e medidas da embalagem de uma variação, para a cotação do frete. */
+export type Dimensions = { weightGrams: number; widthCm: number; heightCm: number; lengthCm: number };
 
 export const ProductBody = z.object({
   slug: z.string().regex(/^[a-z0-9-]{2,80}$/),
   name: z.string().min(2).max(120),
   description: z.string().max(2000),
-  variants: z.array(z.object({ id: z.uuid().optional(), name: z.string().min(1).max(60), priceCents: z.int().positive().max(100_000_000) })).min(1).max(30),
+  variants: z.array(z.object({ id: z.uuid().optional(), name: z.string().min(1).max(60), priceCents: z.int().positive().max(100_000_000),
+    weightGrams: z.int().min(1).max(30_000).optional(), widthCm: z.int().min(1).max(100).optional(),
+    heightCm: z.int().min(1).max(100).optional(), lengthCm: z.int().min(1).max(100).optional(),
+  })).min(1).max(30),
 });
 
 /** Todos os eventos vão num tópico só, com chave = orderId (ou productId), para manter a ordem. */
 export const TOPIC = "commerce.events";
 
 export type EventMap = {
-  "order.created": { orderId: string; userId: string; email: string; cep: string; items: Item[]; totalCents: number; paymentToken: string; card?: Card };
+  "order.created": { orderId: string; userId: string; email: string; cep: string; shippingService: string; items: Item[]; totalCents: number; paymentToken: string; card?: Card };
   "order.paid": { orderId: string; userId: string; email: string };
   "order.cancelled": { orderId: string; userId: string; email: string };
   "order.refund_requested": { orderId: string; restock: boolean };
@@ -40,6 +51,7 @@ export type EventMap = {
   "order.refund_failed": { orderId: string };
   "shipment.shipped": { orderId: string; email: string; trackingCode: string };
   "product.updated": { productId: string };
+  "product.deleted": { productId: string };
   "payment.succeeded": { orderId: string };
   "payment.failed": { orderId: string; reason: string };
 };

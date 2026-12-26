@@ -19,9 +19,13 @@
     "empty": "Seu carrinho está vazio.",
     "quantity": "Quantidade",
     "cep": "CEP",
-    "shipping": "Frete: {price} ({days} dias úteis)",
     "total": "Total: {price}",
-    "needCep": "Informe o CEP para pagar."
+    "needCep": "Informe o CEP para pagar.",
+    "quoting": "Calculando o frete…",
+    "shippingOptions": "Entrega",
+    "days": "{days} dias úteis",
+    "unavailable": "Produto indisponível",
+    "remove": "Remover"
   },
   "payment": {
     "checkCard": "Confira os dados do cartão",

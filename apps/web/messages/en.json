@@ -19,9 +19,13 @@
     "empty": "Your cart is empty.",
     "quantity": "Quantity",
     "cep": "Postal code (CEP)",
-    "shipping": "Shipping: {price} ({days} business days)",
     "total": "Total: {price}",
-    "needCep": "Enter your CEP to pay."
+    "needCep": "Enter your CEP to pay.",
+    "quoting": "Calculating shipping…",
+    "shippingOptions": "Delivery",
+    "days": "{days} business days",
+    "unavailable": "Product unavailable",
+    "remove": "Remove"
   },
   "payment": {
     "checkCard": "Check your card details",

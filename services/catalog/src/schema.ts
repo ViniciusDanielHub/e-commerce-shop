@@ -10,6 +10,12 @@ CREATE TABLE IF NOT EXISTS products (id uuid PRIMARY KEY, slug text UNIQUE NOT N
 CREATE TABLE IF NOT EXISTS variants (id uuid PRIMARY KEY, product_id uuid NOT NULL REFERENCES products, name text NOT NULL,
   price_cents integer NOT NULL CHECK (price_cents > 0));
 ALTER TABLE products ADD COLUMN IF NOT EXISTS image_url text;
+ALTER TABLE products ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+ALTER TABLE variants ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+ALTER TABLE variants ADD COLUMN IF NOT EXISTS weight_grams integer NOT NULL DEFAULT 300;
+ALTER TABLE variants ADD COLUMN IF NOT EXISTS width_cm integer NOT NULL DEFAULT 15;
+ALTER TABLE variants ADD COLUMN IF NOT EXISTS height_cm integer NOT NULL DEFAULT 5;
+ALTER TABLE variants ADD COLUMN IF NOT EXISTS length_cm integer NOT NULL DEFAULT 20;
 INSERT INTO products VALUES
  ('10000000-0000-4000-8000-000000000001','camiseta-basica','Camiseta básica','Algodão penteado.'),
  ('10000000-0000-4000-8000-000000000002','caneca','Caneca de cerâmica','350 ml.') ON CONFLICT DO NOTHING;

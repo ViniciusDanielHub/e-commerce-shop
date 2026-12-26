@@ -70,11 +70,12 @@ await serve(App, Number(process.env.PORT ?? 4000), {
   s.put("/v1/cart/items", proxy(cart, true));
   s.post("/v1/orders", proxy(order, true));
   s.get("/v1/orders/:id", proxy(order, true));
-  s.get("/v1/shipping/quote", proxy(shipping, false));
+  s.post("/v1/shipping/quote", { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, proxy(shipping, false));
   s.get("/v1/search", proxy(search, false));
   s.get("/v1/admin/products", proxy(catalog, "admin"));
   s.post("/v1/admin/products", proxy(catalog, "admin"));
   s.put("/v1/admin/products/:id", proxy(catalog, "admin"));
+  s.delete("/v1/admin/products/:id", proxy(catalog, "admin"));
   s.put("/v1/admin/products/:id/image", { bodyLimit: 5 * 1024 * 1024 }, proxy(catalog, "admin"));
   s.post("/v1/admin/orders/:id/refund", proxy(order, "admin"));
   s.get("/v1/admin/stock", proxy(inventory, "admin"));

@@ -1,5 +1,5 @@
 import { createHmac, randomUUID } from "node:crypto";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import pg from "pg";
 import { fileURLToPath } from "node:url";
 import { TestWorkflowEnvironment } from "@temporalio/testing";
@@ -12,7 +12,9 @@ import * as inventory from "../services/inventory/src/domain.ts";
 import * as payment from "../services/payment/src/domain.ts";
 import { temporalOrchestrator } from "../services/order/src/orchestrator.ts";
 import { detectStorage, sniff } from "../services/catalog/src/storage.ts";
-import * as shipping from "../services/shipping/src/domain.ts";
+import * as catalog from "../services/catalog/src/domain.ts";
+import { SCHEMA as CATALOG_SCHEMA } from "../services/catalog/src/schema.ts";
+import { melhorEnvio, tableRates } from "../services/shipping/src/provider.ts";
 import { fakeProvider, mercadoPagoProvider, stripeProvider, verifyMercadoPago, verifySignature, type Provider } from "../services/payment/src/provider.ts";
 
 const ADMIN = process.env.TEST_DATABASE_URL ?? "postgres://shop:shop@localhost:5432/postgres";
@@ -20,7 +22,7 @@ const [M, LAST] = ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8
 const queue: Event[] = [];
 const subs: ((e: Event) => Promise<void>)[] = [];
 const bus: Bus = { publish: async (_k, e) => void queue.push(e), subscribe: async (_g, h) => void subs.push(h) };
-let odb: Db, idb: Db, pdb: Db;
+let odb: Db, idb: Db, pdb: Db, cdb: Db;
 let charges = 0;
 let refundDeclines = false;
 const fakeSwitch = { get pending() { return false; } };
@@ -42,9 +44,10 @@ async function drain() {
     await new Promise((ok) => setTimeout(ok, 50));
   }
 }
+const rates: order.Quote = async () => [{ id: "padrao", name: "Padrão", priceCents: 1500, days: 2 }];
 const buy = (variantId: string, token = "ok", key: string = randomUUID()) =>
-  order.createOrder(odb, prices, async () => 1500,
-    { userId: "u1", email: "u1@x.com", cep: "01001000", key, items: [{ variantId, quantity: 1 }], paymentToken: token });
+  order.createOrder(odb, prices, rates,
+    { userId: "u1", email: "u1@x.com", cep: "01001000", key, items: [{ variantId, quantity: 1 }], paymentToken: token, shippingOption: "padrao", shippingCents: 1500 });
 const status = async (id: string) => (await odb.execute(sql`SELECT status FROM orders WHERE id = ${id}`)).rows[0]!.status;
 const stock = async (v: string) => (await idb.execute(sql`SELECT on_hand, reserved FROM stock WHERE variant_id = ${v}`)).rows[0];
 
@@ -61,6 +64,7 @@ beforeAll(async () => {
   odb = await open("orders", order.SCHEMA);
   idb = await open("inventory", inventory.SCHEMA);
   pdb = await open("payment", payment.SCHEMA);
+  cdb = await open("catalog", CATALOG_SCHEMA);
   await admin.end();
   const path = process.env.TEMPORAL_CLI_PATH;
   temporal = await TestWorkflowEnvironment.createLocal(path ? { server: { executable: { type: "existing-path", path } } } : {});
@@ -198,6 +202,44 @@ describe("checkout e reembolso", () => {
     expect(sniff(Buffer.from("<svg/>"))).toBeNull();
   });
 
+  it("Melhor Envio: converte unidades, ignora serviço com erro e ordena por preço", async () => {
+    let sent: any;
+    vi.stubGlobal("fetch", async (_u: string, init: RequestInit) => {
+      sent = JSON.parse(init.body as string);
+      return new Response(JSON.stringify([
+        { id: 2, name: "SEDEX", price: "46.23", custom_price: "40.10", custom_delivery_time: 3, company: { name: "Correios" } },
+        { id: 3, name: ".Package", error: "não atende" },
+        { id: 1, name: "PAC", price: "19.99", delivery_time: 9, company: { name: "Correios" } },
+      ]));
+    });
+    const rates = melhorEnvio({ token: "t", originCep: "01001000", contact: "a@x.com", baseUrl: "http://me" });
+    const options = await rates("90570020", [{ id: "v", priceCents: 5990, quantity: 2, weightGrams: 300, widthCm: 15, heightCm: 5, lengthCm: 20 }]);
+    vi.unstubAllGlobals();
+    expect(sent.products[0]).toMatchObject({ weight: 0.3, insurance_value: 59.9, quantity: 2 });
+    expect(options).toEqual([
+      { id: "1", name: "Correios PAC", priceCents: 1999, days: 9 },
+      { id: "2", name: "Correios SEDEX", priceCents: 4010, days: 3 },
+    ]);
+  });
+
+  it("recusa frete diferente do que o cliente viu", async () => {
+    await expect(order.createOrder(odb, prices, rates, { userId: "u1", email: "u1@x.com", cep: "01001000", key: randomUUID(),
+      items: [{ variantId: M, quantity: 1 }], paymentToken: "ok", shippingOption: "padrao", shippingCents: 1 })).rejects.toMatchObject({ statusCode: 409 });
+  });
+
+  it("edita e remove produto sem apagar as variações antigas", async () => {
+    const id = randomUUID();
+    const base = { slug: "bone", name: "Boné", description: "" };
+    await catalog.save(cdb, id, { ...base, variants: [{ name: "P", priceCents: 100 }, { name: "G", priceCents: 100 }] }, true);
+    const [p, g] = (await cdb.select().from(catalog.variants).where(eq(catalog.variants.productId, id))).sort((a, b) => b.name.localeCompare(a.name));
+    await catalog.save(cdb, id, { ...base, name: "Boné azul", variants: [{ id: p!.id, name: "P", priceCents: 200, weightGrams: 120 }] }, false);
+    expect(await catalog.activeVariants(cdb, [p!.id, g!.id])).toMatchObject([{ priceCents: 200, weightGrams: 120 }]);
+    await catalog.remove(cdb, id);
+    expect(await catalog.activeVariants(cdb, [p!.id])).toEqual([]);
+    expect(await cdb.select().from(catalog.variants).where(eq(catalog.variants.productId, id))).toHaveLength(2);
+    await catalog.save(cdb, randomUUID(), { ...base, variants: [{ name: "P", priceCents: 100 }] }, true); // slug liberado
+  });
+
   it("evento que sempre falha vai para dead_letters", async () => {
     const own: ((e: Event) => Promise<void>)[] = [];
     await consume({ ...bus, subscribe: async (_g, h) => void own.push(h) }, "x", odb,
@@ -207,8 +249,9 @@ describe("checkout e reembolso", () => {
     expect(r.rows[0]!.n).toBe(1);
   });
 
-  it("frete em centavos cresce com a quantidade", () => {
-    expect(shipping.quote("01001000", 3).priceCents).toBe(1900);
+  it("frete em centavos cresce com a quantidade", async () => {
+    const [o] = await tableRates("01001000", [{ id: "v", priceCents: 1, quantity: 3, weightGrams: 1, widthCm: 1, heightCm: 1, lengthCm: 1 }]);
+    expect(o!.priceCents).toBe(1900);
   });
 
   it("antifraude bloqueia sem chamar o provedor", async () => {
@@ -218,7 +261,7 @@ describe("checkout e reembolso", () => {
     const attempt = async (totalCents: number, userId: string) => {
       const orderId = randomUUID();
       await pdb.transaction((tx) => payment.handlers["order.created"]!(tx,
-        { orderId, userId, email: "f@x.com", cep: "01001000", items: [], totalCents, paymentToken: "ok" }));
+        { orderId, userId, email: "f@x.com", cep: "01001000", shippingService: "", items: [], totalCents, paymentToken: "ok" }));
       await act.chargeOrder(orderId);
       return (await pdb.execute(sql`SELECT status, token, decline_reason FROM payments WHERE order_id = ${orderId}`)).rows[0]!;
     };

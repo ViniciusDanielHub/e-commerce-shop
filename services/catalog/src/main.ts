@@ -2,28 +2,19 @@ import "reflect-metadata";
 import grpc from "@grpc/grpc-js";
 import loader from "@grpc/proto-loader";
 import { randomUUID } from "node:crypto";
-import { Body, Controller, Get, HttpException, Inject, Module, NotFoundException, Param, Post, Put, Query } from "@nestjs/common";
+import { Body, Controller, Delete, Get, HttpException, Inject, Module, NotFoundException, Param, Post, Put, Query } from "@nestjs/common";
 import { z } from "zod";
-import { ilike, eq, inArray } from "drizzle-orm";
-import { pgTable, text, uuid, integer } from "drizzle-orm/pg-core";
-import { CATALOG_PROTO, ProductBody } from "@shop/contracts";
+import { and, ilike, eq, isNull } from "drizzle-orm";
+import { CATALOG_PROTO } from "@shop/contracts";
 import { emit, env, kafkaBus, openDb, serve, startRelay, type Db } from "@shop/platform";
 import { createHash } from "node:crypto";
 import { SCHEMA } from "./schema.ts";
+import { activeVariants, products, remove, save, variants } from "./domain.ts";
 import { detectStorage, sniff } from "./storage.ts";
 
 const MAX_IMAGE = 5 * 1024 * 1024;
 const storage = detectStorage();
 console.log(`imagens: ${storage?.name ?? "nenhum armazenamento configurado"}`);
-
-const products = pgTable("products", {
-  id: uuid("id").primaryKey(), slug: text("slug").notNull(), name: text("name").notNull(),
-  description: text("description").notNull(), imageUrl: text("image_url"),
-});
-const variants = pgTable("variants", {
-  id: uuid("id").primaryKey(), productId: uuid("product_id").notNull(), name: text("name").notNull(),
-  priceCents: integer("price_cents").notNull(),
-});
 
 @Controller("products")
 class Products {
@@ -33,7 +24,7 @@ class Products {
   async list(@Query("q") q = "") {
     const rows = await this.db.select().from(products)
       .innerJoin(variants, eq(variants.productId, products.id))
-      .where(ilike(products.name, `%${q.replace(/[\\%_]/g, "\\$&")}%`)).orderBy(products.name, variants.name).limit(200);
+      .where(and(isNull(products.deletedAt), isNull(variants.deletedAt), ilike(products.name, `%${q.replace(/[\\%_]/g, "\\$&")}%`))).orderBy(products.name, variants.name).limit(200);
     const map = new Map<string, typeof rows[number]["products"] & { variants: unknown[] }>();
     for (const r of rows) {
       if (!map.has(r.products.id)) map.set(r.products.id, { ...r.products, variants: [] });
@@ -44,39 +35,25 @@ class Products {
 
   @Get(":slug")
   async one(@Param("slug") slug: string) {
-    const [p] = await this.db.select().from(products).where(eq(products.slug, slug));
+    const [p] = await this.db.select().from(products).where(and(eq(products.slug, slug), isNull(products.deletedAt)));
     if (!p) throw new NotFoundException("produto não encontrado");
-    return { ...p, variants: await this.db.select().from(variants).where(eq(variants.productId, p.id)) };
+    return { ...p, variants: await this.db.select().from(variants).where(and(eq(variants.productId, p.id), isNull(variants.deletedAt))) };
   }
 }
 
-/** Variantes não são apagadas: pedidos antigos apontam para elas. */
-async function save(db: Db, id: string, body: unknown) {
-  const p = ProductBody.parse(body);
-  try {
-    await db.transaction(async (tx) => {
-      const data = { slug: p.slug, name: p.name, description: p.description };
-      await tx.insert(products).values({ id, ...data }).onConflictDoUpdate({ target: products.id, set: data });
-      for (const v of p.variants) {
-        const row = { name: v.name, priceCents: v.priceCents };
-        const r = await tx.insert(variants).values({ id: v.id ?? randomUUID(), productId: id, ...row })
-          .onConflictDoUpdate({ target: variants.id, set: row, setWhere: eq(variants.productId, id) }).returning();
-        if (!r.length) throw new HttpException("variante de outro produto", 409);
-      }
-      await emit(tx, "product.updated", { productId: id });
-    });
-  } catch (e: any) {
-    if ((e.cause?.code ?? e.code) === "23505") throw new HttpException("slug já usado", 409);
-    throw e;
-  }
-  return { id };
+/** Uso interno (serviço de frete). O gateway não expõe esta rota. */
+@Controller("internal/variants")
+class InternalVariants {
+  constructor(@Inject("DB") private db: Db) {}
+  @Get() list(@Query("ids") ids = "") { return activeVariants(this.db, z.array(z.uuid()).min(1).max(50).parse(ids.split(","))); }
 }
 
 @Controller("admin/products")
 class AdminProducts {
   constructor(@Inject("DB") private db: Db) {}
-  @Post() create(@Body() body: unknown) { return save(this.db, randomUUID(), body); }
-  @Put(":id") update(@Param("id") id: string, @Body() body: unknown) { return save(this.db, z.uuid().parse(id), body); }
+  @Post() create(@Body() body: unknown) { return save(this.db, randomUUID(), body, true); }
+  @Delete(":id") delete(@Param("id") id: string) { return remove(this.db, z.uuid().parse(id)); }
+  @Put(":id") update(@Param("id") id: string, @Body() body: unknown) { return save(this.db, z.uuid().parse(id), body, false); }
 
   @Put(":id/image")
   async image(@Param("id") param: string, @Body() body: unknown) {
@@ -85,7 +62,7 @@ class AdminProducts {
     if (!Buffer.isBuffer(body)) throw new HttpException("envie o arquivo da imagem", 415);
     const kind = sniff(body);
     if (!kind) throw new HttpException("use JPEG, PNG ou WebP", 415);
-    const [p] = await this.db.select({ id: products.id }).from(products).where(eq(products.id, id));
+    const [p] = await this.db.select({ id: products.id }).from(products).where(and(eq(products.id, id), isNull(products.deletedAt)));
     if (!p) throw new NotFoundException("produto não encontrado");
     const hash = createHash("sha256").update(body).digest("hex").slice(0, 16);
     const imageUrl = await storage.upload(`products/${id}/${hash}.${kind.ext}`, body, kind.type);
@@ -99,7 +76,7 @@ class AdminProducts {
 
 const db = await openDb(env("DATABASE_URL_CATALOG", "postgres://shop:shop@localhost:5432/catalog"), SCHEMA);
 
-@Module({ controllers: [Products, AdminProducts], providers: [{ provide: "DB", useValue: db }] })
+@Module({ controllers: [Products, AdminProducts, InternalVariants], providers: [{ provide: "DB", useValue: db }] })
 class App {}
 
 // gRPC: fonte de verdade do preço para o serviço de pedidos
@@ -108,7 +85,7 @@ const server = new grpc.Server();
 server.addService(proto.catalog.Catalog.service, {
   GetVariants: async (call: any, done: any) => {
     try {
-      const rows = await db.select().from(variants).where(inArray(variants.id, call.request.ids ?? []));
+      const rows = await activeVariants(db, call.request.ids ?? []);
       done(null, { variants: rows.map((v) => ({ id: v.id, name: v.name, price_cents: v.priceCents })) });
     } catch (e) {
       console.error(e);

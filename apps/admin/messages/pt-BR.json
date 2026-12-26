@@ -17,7 +17,6 @@
     "name": "Nome",
     "slug": "slug-do-produto",
     "description": "Descrição",
-    "variant": "Variação (ex.: Única)",
     "price": "Preço (R$)",
     "create": "Criar",
     "tracking": "Rastreio",
@@ -34,6 +33,19 @@
     "PAID": "Pago",
     "CANCELLED": "Cancelado",
     "REFUNDING": "Reembolsando",
-    "REFUNDED": "Reembolsado"
+    "REFUNDED": "Reembolsado",
+    "edit": "Editar",
+    "delete": "Excluir",
+    "confirmDelete": "Excluir {name}",
+    "save": "Salvar",
+    "cancel": "Cancelar",
+    "addVariant": "Adicionar variação",
+    "removeVariant": "Remover variação",
+    "variantName": "Variação",
+    "weight": "Peso (g)",
+    "width": "Largura (cm)",
+    "height": "Altura (cm)",
+    "length": "Comprimento (cm)",
+    "parcelHint": "Peso e medidas do produto já embalado: definem o valor do frete."
   }
 }
