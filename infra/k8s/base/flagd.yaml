@@ -1,0 +1,43 @@
+# Feature flags. As regras estão em flags.json: alterar no Git -> Argo CD aplica -> flagd recarrega sem reiniciar.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: flagd
+  labels: { app: flagd }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: flagd } }
+  template:
+    metadata:
+      labels: { app: flagd }
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 65532 }
+      containers:
+        - name: flagd
+          image: ghcr.io/open-feature/flagd:v0.19.0
+          args: [start, --uri, "file:/flags/flags.json"]
+          ports:
+            - { name: sync, containerPort: 8015 }
+            - { name: management, containerPort: 8014 }
+          readinessProbe: { httpGet: { path: /readyz, port: management } }
+          livenessProbe: { httpGet: { path: /healthz, port: management } }
+          resources:
+            requests: { cpu: 20m, memory: 32Mi }
+            limits: { memory: 128Mi }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          # sem subPath: assim a mudança do ConfigMap chega ao arquivo
+          volumeMounts: [{ name: flags, mountPath: /flags, readOnly: true }]
+      volumes:
+        - name: flags
+          configMap: { name: shop-flags }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: flagd
+spec:
+  selector: { app: flagd }
+  ports:
+    - { name: sync, port: 8015, targetPort: sync }

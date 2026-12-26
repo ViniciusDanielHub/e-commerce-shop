@@ -10,4 +10,4 @@ ENV NODE_ENV=production
 ARG SERVICE
 ENV SERVICE=$SERVICE
 USER node
-CMD ["sh", "-c", "cd services/$SERVICE && exec ../../node_modules/.bin/tsx src/main.ts"]
+CMD ["sh", "-c", "cd services/$SERVICE && exec ../../node_modules/.bin/tsx --import ../../packages/platform/src/telemetry.ts src/main.ts"]

@@ -12,3 +12,5 @@ data:
   TEMPORAL_ADDRESS: temporal.example.internal:7233
   CLICKHOUSE_URL: http://clickhouse.example.internal:8123
   PAYMENT_PROVIDER: stripe
+  # guarda 20% dos traces (métricas e logs continuam completos)
+  OTEL_TRACES_SAMPLER_ARG: "0.2"

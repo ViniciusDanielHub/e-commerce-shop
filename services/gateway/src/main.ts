@@ -1,6 +1,7 @@
 import { Module } from "@nestjs/common";
 import rateLimit from "@fastify/rate-limit";
 import { env, serve } from "@shop/platform";
+import { featureFlags } from "@shop/platform/flags";
 import { identitySession } from "./infrastructure/identity-session.ts";
 import { registerRoutes } from "./presentation/routes.ts";
 
@@ -18,11 +19,13 @@ const authenticate = identitySession(services.identity, internalToken);
 @Module({})
 class App {}
 
+const flags = featureFlags();
+
 await serve(App, Number(process.env.PORT ?? 4000), {
   setup: async (f) => f.register(async (s) => {
     await s.register(rateLimit, { max: 120, timeWindow: "1 minute" });
     s.removeAllContentTypeParsers();
     s.addContentTypeParser("*", { parseAs: "buffer" }, (_r, body, done) => done(null, body));
-    registerRoutes(s, { services, authenticate, admins, internalToken });
+    registerRoutes(s, { services, authenticate, admins, internalToken, flags });
   }),
 });

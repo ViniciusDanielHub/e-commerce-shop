@@ -30,4 +30,43 @@ services:
     ports: ["127.0.0.1:7233:7233", "127.0.0.1:8233:8233"]
     volumes: ["temporal:/data"]
     healthcheck: { test: ["CMD", "temporal", "operator", "cluster", "health"], interval: 3s, retries: 20 }
-volumes: { pg: {}, temporal: {}, clickhouse: {} }
+  flagd: # feature flags: edite infra/k8s/base/flags.json
+    image: ghcr.io/open-feature/flagd:v0.19.0
+    command: ["start", "--uri", "file:/flags/flags.json"]
+    ports: ["127.0.0.1:8015:8015"]
+    volumes: ["./infra/k8s/base:/flags:ro"]
+
+  # Observabilidade (opcional): docker compose --profile observability up -d
+  otel-collector:
+    profiles: [observability]
+    image: otel/opentelemetry-collector-contrib:0.166.0
+    command: ["--config=/etc/otel/otel-collector.yaml"]
+    ports: ["127.0.0.1:4317:4317", "127.0.0.1:4318:4318"]
+    volumes: ["./infra/observability/otel-collector.yaml:/etc/otel/otel-collector.yaml:ro"]
+  prometheus:
+    profiles: [observability]
+    image: prom/prometheus:v3.16.0
+    command: ["--config.file=/etc/prometheus/prometheus.yaml", "--web.enable-otlp-receiver", "--storage.tsdb.retention.time=7d"]
+    ports: ["127.0.0.1:9090:9090"]
+    volumes: ["./infra/observability/prometheus.yaml:/etc/prometheus/prometheus.yaml:ro", "./infra/observability/alerts.yaml:/etc/prometheus/alerts.yaml:ro", "prometheus:/prometheus"]
+  loki:
+    profiles: [observability]
+    image: grafana/loki:3.7.8
+    command: ["-config.file=/etc/loki/loki.yaml"]
+    volumes: ["./infra/observability/loki.yaml:/etc/loki/loki.yaml:ro", "loki:/var/loki"]
+  tempo:
+    profiles: [observability]
+    image: grafana/tempo:3.0.6
+    command: ["-config.file=/etc/tempo/tempo.yaml"]
+    user: root # só em desenvolvimento, para gravar no volume
+    volumes: ["./infra/observability/tempo.yaml:/etc/tempo/tempo.yaml:ro", "tempo:/var/tempo"]
+  grafana:
+    profiles: [observability]
+    image: grafana/grafana:13.3.3
+    environment: { GF_AUTH_ANONYMOUS_ENABLED: "true", GF_AUTH_ANONYMOUS_ORG_ROLE: Admin } # só local (porta presa ao 127.0.0.1)
+    ports: ["127.0.0.1:3002:3000"] # 3000 é a loja
+    volumes:
+      - ./infra/observability/grafana/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./infra/observability/grafana/dashboards.yaml:/etc/grafana/provisioning/dashboards/shop.yaml:ro
+      - ./infra/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+volumes: { pg: {}, temporal: {}, clickhouse: {}, prometheus: {}, loki: {}, tempo: {} }

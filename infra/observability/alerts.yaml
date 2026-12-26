@@ -1,0 +1,29 @@
+groups:
+  - name: shop
+    rules:
+      - alert: TaxaDeErro5xxAlta
+        expr: |
+          sum by (job) (rate(http_server_request_duration_seconds_count{http_response_status_code=~"5.."}[5m]))
+            / sum by (job) (rate(http_server_request_duration_seconds_count[5m])) > 0.05
+        for: 5m
+        labels: { severity: critical }
+        annotations: { summary: "{{ $labels.job }}: mais de 5% de respostas 5xx" }
+      - alert: LatenciaAlta
+        expr: histogram_quantile(0.95, sum by (job, le) (rate(http_server_request_duration_seconds_bucket[5m]))) > 1
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: "{{ $labels.job }}: p95 acima de 1s" }
+      - alert: OutboxParado
+        expr: max by (job) (shop_outbox_oldest_age_seconds) > 120
+        for: 2m
+        labels: { severity: critical }
+        annotations: { summary: "{{ $labels.job }}: eventos sem publicar há mais de 2 min" }
+      - alert: DeadLetters
+        expr: max by (job) (shop_dead_letters) > 0
+        labels: { severity: warning }
+        annotations: { summary: "{{ $labels.job }}: há eventos em dead_letters" }
+      - alert: ColetorFora
+        expr: up{job="otel-collector"} == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations: { summary: "OpenTelemetry Collector fora do ar" }

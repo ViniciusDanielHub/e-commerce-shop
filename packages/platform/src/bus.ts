@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import { Kafka, logLevel } from "kafkajs";
 import { TOPIC, type Event, type EventMap, type EventType } from "@shop/contracts";
 import type { Db, Tx } from "./db.ts";
+import { meter, withTraceparent } from "./trace.ts";
 
 export interface Bus {
   publish(key: string, event: Event): Promise<void>;
@@ -79,10 +80,11 @@ export async function flushOutbox(db: Db, bus: Bus): Promise<number> {
   return db.transaction(async (tx) => {
     const lock = await tx.execute(sql`SELECT pg_try_advisory_xact_lock(2) AS ok`);
     if (!lock.rows[0]!.ok) return 0;
-    const { rows } = await tx.execute(sql`SELECT seq, id, type, key, data FROM outbox
+    const { rows } = await tx.execute(sql`SELECT seq, id, type, key, data, traceparent FROM outbox
       WHERE published_at IS NULL ORDER BY seq LIMIT 100`);
     for (const r of rows as any[]) {
-      await bus.publish(r.key, { id: r.id, type: r.type, data: r.data });
+      await withTraceparent(r.traceparent, () => bus.publish(r.key, { id: r.id, type: r.type, data: r.data }));
+      meter().createCounter("shop.events.published", { description: "eventos de domínio publicados" }).add(1, { type: r.type });
       await tx.execute(sql`UPDATE outbox SET published_at = now(), data = data - 'paymentToken' - 'card' WHERE seq = ${r.seq}`);
     }
     return rows.length;

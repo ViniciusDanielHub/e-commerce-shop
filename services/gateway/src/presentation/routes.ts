@@ -1,12 +1,15 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { authorize, type Access, type Authenticate } from "../application/authorize.ts";
+import type { Flags } from "../application/flags.ts";
 
 export type Services = Record<"identity" | "catalog" | "cart" | "order" | "payment" | "shipping" | "search" | "inventory" | "recommendation" | "analytics", string>;
-export type GatewayDeps = { services: Services; authenticate: Authenticate; admins: Set<string>; internalToken: string };
+export type GatewayDeps = { services: Services; authenticate: Authenticate; admins: Set<string>; internalToken: string; flags: Flags };
+/** Rota que pode ser desligada por flag; `off` é a resposta enquanto estiver desligada. */
+type Gate = { flag: string; status: number; body: unknown };
 
 export function registerRoutes(s: FastifyInstance, deps: GatewayDeps) {
   const { identity, catalog, cart, order, payment, shipping, search, inventory, recommendation, analytics } = deps.services;
-  const proxy = (base: string, auth: Access) =>async (req: FastifyRequest, reply: FastifyReply) => {
+  const proxy = (base: string, auth: Access, gate?: Gate) => async (req: FastifyRequest, reply: FastifyReply) => {
       // só repassa cabeçalhos conhecidos: o cliente não consegue forjar x-user-id
       const headers: Record<string, string> = { "x-internal-token": deps.internalToken, "x-client-ip": req.ip };
       for (const h of ["content-type", "authorization", "idempotency-key", "stripe-signature", "x-signature", "x-request-id", "origin"]) {
@@ -15,6 +18,7 @@ export function registerRoutes(s: FastifyInstance, deps: GatewayDeps) {
       }
       const access = await authorize(deps.authenticate, deps.admins, auth, req.headers.authorization);
       if (!access.ok) return reply.status(access.status).send({ message: access.message });
+      if (gate && !(await deps.flags(gate.flag, true, access.user?.id))) return reply.status(gate.status).send(gate.body);
       if (access.user) {
         headers["x-user-id"] = access.user.id;
         headers["x-user-email"] = access.user.email;
@@ -36,14 +40,14 @@ export function registerRoutes(s: FastifyInstance, deps: GatewayDeps) {
   s.post("/api/auth/sign-up/email", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, proxy(identity, false));
   s.get("/v1/products", proxy(catalog, false));
   s.get("/v1/products/:slug", proxy(catalog, false));
-  s.get("/v1/products/:id/recommendations", proxy(recommendation, false));
+  s.get("/v1/products/:id/recommendations", proxy(recommendation, false, { flag: "recommendations", status: 200, body: [] }));
   s.get("/v1/admin/analytics", proxy(analytics, "admin"));
   s.get("/v1/cart", proxy(cart, true));
   s.put("/v1/cart/items", proxy(cart, true));
-  s.post("/v1/orders", proxy(order, true));
+  s.post("/v1/orders", proxy(order, true, { flag: "checkout", status: 503, body: { message: "compras temporariamente desativadas, tente mais tarde" } }));
   s.get("/v1/orders/:id", proxy(order, true));
   s.post("/v1/shipping/quote", { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, proxy(shipping, false));
-  s.get("/v1/search", proxy(search, false));
+  s.get("/v1/search", proxy(search, false, { flag: "search", status: 503, body: { message: "busca desativada" } }));
   s.get("/v1/admin/products", proxy(catalog, "admin"));
   s.post("/v1/admin/products", proxy(catalog, "admin"));
   s.put("/v1/admin/products/:id", proxy(catalog, "admin"));

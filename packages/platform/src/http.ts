@@ -2,6 +2,8 @@ import "reflect-metadata";
 import { timingSafeEqual } from "node:crypto";
 import { Catch, HttpException, type ArgumentsHost, type ExceptionFilter, type Type } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
+import { context, trace } from "@opentelemetry/api";
+import { getRPCMetadata } from "@opentelemetry/core";
 import { FastifyAdapter, type NestFastifyApplication } from "@nestjs/platform-fastify";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
@@ -32,6 +34,14 @@ const same = (a: string, b: string) => a.length === b.length && timingSafeEqual(
 export async function serve(module: Type, port: number, opts: { internal?: boolean; open?: string[]; setup?: (f: FastifyInstance) => Promise<unknown> } = {}) {
   const app = await NestFactory.create<NestFastifyApplication>(module, new FastifyAdapter(), { rawBody: true, logger: ["error", "warn"] });
   app.useGlobalFilters(new Errors());
+  // nome do span e métricas por rota (`/orders/:id`), não por URL
+  app.getHttpAdapter().getInstance().addHook("onRequest", async (req) => {
+    const route = req.routeOptions.url;
+    if (!route) return;
+    const metadata = getRPCMetadata(context.active());
+    if (metadata) metadata.route = route;
+    trace.getActiveSpan()?.updateName(`${req.method} ${route}`).setAttribute("http.route", route);
+  });
   if (opts.internal) {
     const token = env("INTERNAL_TOKEN", "dev-internal-token");
     const open = ["/health", ...(opts.open ?? [])];
