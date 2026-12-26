@@ -5,3 +5,9 @@ node_modules
 *.tsbuildinfo
 next-env.d.ts
 infra/k8s/overlays/production/secrets.env
+# Terraform: o estado guarda segredos
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.tfplan

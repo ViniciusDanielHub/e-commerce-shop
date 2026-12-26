@@ -1,17 +1,18 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { authorize, type Access, type Authenticate } from "../application/authorize.ts";
-import type { Flags } from "../application/flags.ts";
+import { features, type FlagName, type Flags } from "../application/flags.ts";
+import { clientIp } from "./client-ip.ts";
 
 export type Services = Record<"identity" | "catalog" | "cart" | "order" | "payment" | "shipping" | "search" | "inventory" | "recommendation" | "analytics", string>;
-export type GatewayDeps = { services: Services; authenticate: Authenticate; admins: Set<string>; internalToken: string; flags: Flags };
+export type GatewayDeps = { services: Services; authenticate: Authenticate; admins: Set<string>; internalToken: string; flags: Flags; clientIpHeader?: string };
 /** Rota que pode ser desligada por flag; `off` é a resposta enquanto estiver desligada. */
-type Gate = { flag: string; status: number; body: unknown };
+type Gate = { flag: FlagName; status: number; body: unknown };
 
 export function registerRoutes(s: FastifyInstance, deps: GatewayDeps) {
   const { identity, catalog, cart, order, payment, shipping, search, inventory, recommendation, analytics } = deps.services;
   const proxy = (base: string, auth: Access, gate?: Gate) => async (req: FastifyRequest, reply: FastifyReply) => {
       // só repassa cabeçalhos conhecidos: o cliente não consegue forjar x-user-id
-      const headers: Record<string, string> = { "x-internal-token": deps.internalToken, "x-client-ip": req.ip };
+      const headers: Record<string, string> = { "x-internal-token": deps.internalToken, "x-client-ip": clientIp(req, deps.clientIpHeader) };
       for (const h of ["content-type", "authorization", "idempotency-key", "stripe-signature", "x-signature", "x-request-id", "origin"]) {
         const v = req.headers[h];
         if (typeof v === "string") headers[h] = v;
@@ -36,6 +37,12 @@ export function registerRoutes(s: FastifyInstance, deps: GatewayDeps) {
       return reply.status(res.status).send(Buffer.from(await res.arrayBuffer()));
     };
 
+  // token é opcional: serve para regras por usuário; visitante recebe o padrão
+  s.get("/v1/features", async (req, reply) => {
+    const user = req.headers.authorization ? await deps.authenticate(req.headers.authorization) : null;
+    reply.header("cache-control", "no-store");
+    return features(deps.flags, user?.id);
+  });
   s.post("/api/auth/sign-in/email", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, proxy(identity, false));
   s.post("/api/auth/sign-up/email", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, proxy(identity, false));
   s.get("/v1/products", proxy(catalog, false));

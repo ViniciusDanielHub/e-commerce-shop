@@ -26,7 +26,8 @@
     "shippingOptions": "Entrega",
     "days": "{days} dias úteis",
     "unavailable": "Produto indisponível",
-    "remove": "Remover"
+    "remove": "Remover",
+    "checkoutOff": "Compras temporariamente desativadas. Tente mais tarde."
   },
   "payment": {
     "checkCard": "Confira os dados do cartão",

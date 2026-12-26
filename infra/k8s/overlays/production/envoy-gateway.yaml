@@ -1,0 +1,9 @@
+# TLS termina no Cloudflare; dentro do cluster o tráfego chega pelo túnel.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: shop
+spec:
+  gatewayClassName: envoy
+  infrastructure:
+    parametersRef: { group: gateway.envoyproxy.io, kind: EnvoyProxy, name: shop }

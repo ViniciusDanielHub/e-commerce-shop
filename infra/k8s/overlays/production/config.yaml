@@ -12,5 +12,7 @@ data:
   TEMPORAL_ADDRESS: temporal.example.internal:7233
   CLICKHOUSE_URL: http://clickhouse.example.internal:8123
   PAYMENT_PROVIDER: stripe
+  # só é seguro porque a única entrada pública é o Cloudflare Tunnel
+  CLIENT_IP_HEADER: cf-connecting-ip
   # guarda 20% dos traces (métricas e logs continuam completos)
   OTEL_TRACES_SAMPLER_ARG: "0.2"

@@ -1,0 +1,14 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: shop
+  namespace: argocd
+spec:
+  sourceRepos: [{{ .Values.repoURL | quote }}]
+  destinations:
+    - { server: https://kubernetes.default.svc, namespace: shop }
+    - { server: https://kubernetes.default.svc, namespace: observability }
+    - { server: https://kubernetes.default.svc, namespace: cloudflared }
+  clusterResourceWhitelist:
+    - { group: "", kind: Namespace }
+    - { group: gateway.networking.k8s.io, kind: GatewayClass }

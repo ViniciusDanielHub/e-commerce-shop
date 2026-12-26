@@ -1,0 +1,4 @@
+account_id = "0123456789abcdef0123456789abcdef"
+zone_id    = "0123456789abcdef0123456789abcdef"
+domain     = "example.com"
+# admin_emails = ["voce@example.com"]

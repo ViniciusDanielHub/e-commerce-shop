@@ -25,3 +25,19 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+  infra:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - run: terraform fmt -check -recursive infra/terraform
+      - run: |
+          for root in cloudflare cluster; do
+            terraform -chdir=infra/terraform/$root init -backend=false
+            terraform -chdir=infra/terraform/$root validate
+          done
+      - run: |
+          for dir in infra/k8s/overlays/local infra/k8s/overlays/production infra/k8s/cloudflared infra/observability; do
+            kubectl kustomize $dir > /dev/null
+          done
+      - run: docker run --rm -v "$PWD/infra/observability:/etc/prometheus:ro" --entrypoint promtool prom/prometheus:v3.16.0 check config /etc/prometheus/prometheus.yaml

@@ -8,7 +8,7 @@ async function handle(req: NextRequest, { params }: { params: Promise<{ path: st
   const path = (await params).path.map(encodeURIComponent).join("/");
   const jar = await cookies();
   const headers: Record<string, string> = { origin: process.env.WEB_URL ?? "http://localhost:3000" /* origem confiável no identity */ };
-  for (const h of ["content-type", "idempotency-key"]) if (req.headers.get(h)) headers[h] = req.headers.get(h)!;
+  for (const h of ["content-type", "idempotency-key", "cf-connecting-ip"]) if (req.headers.get(h)) headers[h] = req.headers.get(h)!;
   const session = jar.get("admin_session")?.value;
   if (session) headers.authorization = `Bearer ${session}`;
 

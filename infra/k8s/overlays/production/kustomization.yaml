@@ -3,10 +3,11 @@ kind: Kustomization
 namespace: shop
 # Banco, Redis, Kafka, OpenSearch, ClickHouse e Temporal: use serviços gerenciados e ajuste os endereços abaixo.
 # O Secret `shop-secrets` é criado fora do Git (veja secrets.example.env).
-resources: [namespace.yaml, ../../base]
+resources: [namespace.yaml, ../../base, ../../platform, envoy-proxy.yaml]
 patches:
   - path: config.yaml
-  - path: https.yaml
+  - path: envoy-gateway.yaml
+  - path: hosts.yaml
 # troque pelo seu registro e pela versão publicada
 images:
   - { name: shop/gateway, newName: ghcr.io/SEU-USUARIO/shop-gateway, newTag: "1.0.0" }

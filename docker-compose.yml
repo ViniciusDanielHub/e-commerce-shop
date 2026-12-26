@@ -46,7 +46,7 @@ services:
   prometheus:
     profiles: [observability]
     image: prom/prometheus:v3.16.0
-    command: ["--config.file=/etc/prometheus/prometheus.yaml", "--web.enable-otlp-receiver", "--storage.tsdb.retention.time=7d"]
+    command: ["--config.file=/etc/prometheus/prometheus.yaml", "--web.enable-otlp-receiver", "--web.enable-remote-write-receiver", "--storage.tsdb.retention.time=7d"]
     ports: ["127.0.0.1:9090:9090"]
     volumes: ["./infra/observability/prometheus.yaml:/etc/prometheus/prometheus.yaml:ro", "./infra/observability/alerts.yaml:/etc/prometheus/alerts.yaml:ro", "prometheus:/prometheus"]
   loki:
@@ -68,5 +68,5 @@ services:
     volumes:
       - ./infra/observability/grafana/datasources:/etc/grafana/provisioning/datasources:ro
       - ./infra/observability/grafana/dashboards.yaml:/etc/grafana/provisioning/dashboards/shop.yaml:ro
-      - ./infra/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - ./infra/observability/grafana/dashboards:/etc/grafana/dashboards:ro
 volumes: { pg: {}, temporal: {}, clickhouse: {}, prometheus: {}, loki: {}, tempo: {} }

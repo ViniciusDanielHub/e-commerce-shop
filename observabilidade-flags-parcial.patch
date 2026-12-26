@@ -1,0 +1,2366 @@
+diff --git a/.env.example b/.env.example
+index 05c80c9..383f79b 100644
+--- a/.env.example
++++ b/.env.example
+@@ -56,3 +56,7 @@ CLICKHOUSE_URL=http://localhost:8123
+ CLICKHOUSE_USER=shop
+ CLICKHOUSE_PASSWORD=shop
+ CLICKHOUSE_DATABASE=shop
++# Observabilidade: vazio desliga. Com `docker compose --profile observability up -d`: http://localhost:4318
++OTEL_EXPORTER_OTLP_ENDPOINT=
++# Feature flags (flagd). Vazio = valores padrão do código.
++FLAGD_HOST=localhost
+diff --git a/apps/admin/instrumentation.ts b/apps/admin/instrumentation.ts
+new file mode 100644
+index 0000000..dea63e5
+--- /dev/null
++++ b/apps/admin/instrumentation.ts
+@@ -0,0 +1,11 @@
++import { registerOTel } from "@vercel/otel";
++
++/** Liga o tracing do Next quando há um coletor configurado. */
++export function register() {
++  if (!process.env.OTEL_EXPORTER_OTLP_ENDPOINT) return;
++  registerOTel({
++    serviceName: process.env.OTEL_SERVICE_NAME || "admin",
++    // só o gateway recebe o contexto do trace
++    instrumentationConfig: { fetch: { propagateContextUrls: [process.env.GATEWAY_URL ?? "http://localhost:4000"] } },
++  });
++}
+diff --git a/apps/admin/package.json b/apps/admin/package.json
+index 7db0e67..39fe4f2 100644
+--- a/apps/admin/package.json
++++ b/apps/admin/package.json
+@@ -1 +1 @@
+-{"name":"@shop/admin","private":true,"type":"module","scripts":{"dev":"next dev -p 3001","build":"next build","start":"next start -p 3001"},"dependencies":{"@shop/ui":"workspace:*","@tanstack/react-query":"^5.108.10","next":"^16.5.3","next-intl":"^4.17.5","nuqs":"^2.10.3","react":"^19.3.1","react-dom":"^19.3.1"},"devDependencies":{"@tailwindcss/postcss":"^4.3.5","@types/node":"^24.19.5","@types/react":"^19.3.4","@types/react-dom":"^19.3.0","tailwindcss":"^4.3.5","typescript":"^5.9.3"}}
++{"name":"@shop/admin","private":true,"type":"module","scripts":{"dev":"next dev -p 3001","build":"next build","start":"next start -p 3001"},"dependencies":{"@opentelemetry/api":"^1.10.0","@shop/ui":"workspace:*","@tanstack/react-query":"^5.108.10","@vercel/otel":"^2.3.0","next":"^16.5.3","next-intl":"^4.17.5","nuqs":"^2.10.3","react":"^19.3.1","react-dom":"^19.3.1"},"devDependencies":{"@tailwindcss/postcss":"^4.3.5","@types/node":"^24.19.5","@types/react":"^19.3.4","@types/react-dom":"^19.3.0","tailwindcss":"^4.3.5","typescript":"^5.9.3"}}
+diff --git a/apps/web/instrumentation.ts b/apps/web/instrumentation.ts
+new file mode 100644
+index 0000000..b0ff230
+--- /dev/null
++++ b/apps/web/instrumentation.ts
+@@ -0,0 +1,11 @@
++import { registerOTel } from "@vercel/otel";
++
++/** Liga o tracing do Next quando há um coletor configurado. */
++export function register() {
++  if (!process.env.OTEL_EXPORTER_OTLP_ENDPOINT) return;
++  registerOTel({
++    serviceName: process.env.OTEL_SERVICE_NAME || "web",
++    // só o gateway recebe o contexto do trace
++    instrumentationConfig: { fetch: { propagateContextUrls: [process.env.GATEWAY_URL ?? "http://localhost:4000"] } },
++  });
++}
+diff --git a/apps/web/package.json b/apps/web/package.json
+index 310fe5a..4f15622 100644
+--- a/apps/web/package.json
++++ b/apps/web/package.json
+@@ -1 +1 @@
+-{"name":"@shop/web","private":true,"type":"module","scripts":{"dev":"next dev","build":"next build","start":"next start"},"dependencies":{"@mercadopago/sdk-react":"^1.2.0","@shop/ui":"workspace:*","@stripe/react-stripe-js":"^8.0.1","@stripe/stripe-js":"^10.5.1","@tanstack/react-query":"^5.108.10","next":"^16.5.3","next-intl":"^4.17.5","nuqs":"^2.10.3","react":"^19.3.1","react-dom":"^19.3.1","zustand":"^5.1.1"},"devDependencies":{"@tailwindcss/postcss":"^4.3.5","@types/node":"^24.19.5","@types/react":"^19.3.4","@types/react-dom":"^19.3.0","tailwindcss":"^4.3.5","typescript":"^5.9.3"}}
++{"name":"@shop/web","private":true,"type":"module","scripts":{"dev":"next dev","build":"next build","start":"next start"},"dependencies":{"@mercadopago/sdk-react":"^1.2.0","@opentelemetry/api":"^1.10.0","@shop/ui":"workspace:*","@stripe/react-stripe-js":"^8.0.1","@stripe/stripe-js":"^10.5.1","@tanstack/react-query":"^5.108.10","@vercel/otel":"^2.3.0","next":"^16.5.3","next-intl":"^4.17.5","nuqs":"^2.10.3","react":"^19.3.1","react-dom":"^19.3.1","zustand":"^5.1.1"},"devDependencies":{"@tailwindcss/postcss":"^4.3.5","@types/node":"^24.19.5","@types/react":"^19.3.4","@types/react-dom":"^19.3.0","tailwindcss":"^4.3.5","typescript":"^5.9.3"}}
+diff --git a/docker-compose.yml b/docker-compose.yml
+index ace6b13..8f5a513 100644
+--- a/docker-compose.yml
++++ b/docker-compose.yml
+@@ -30,4 +30,43 @@ services:
+     ports: ["127.0.0.1:7233:7233", "127.0.0.1:8233:8233"]
+     volumes: ["temporal:/data"]
+     healthcheck: { test: ["CMD", "temporal", "operator", "cluster", "health"], interval: 3s, retries: 20 }
+-volumes: { pg: {}, temporal: {}, clickhouse: {} }
++  flagd: # feature flags: edite infra/k8s/base/flags.json
++    image: ghcr.io/open-feature/flagd:v0.19.0
++    command: ["start", "--uri", "file:/flags/flags.json"]
++    ports: ["127.0.0.1:8015:8015"]
++    volumes: ["./infra/k8s/base:/flags:ro"]
++
++  # Observabilidade (opcional): docker compose --profile observability up -d
++  otel-collector:
++    profiles: [observability]
++    image: otel/opentelemetry-collector-contrib:0.166.0
++    command: ["--config=/etc/otel/otel-collector.yaml"]
++    ports: ["127.0.0.1:4317:4317", "127.0.0.1:4318:4318"]
++    volumes: ["./infra/observability/otel-collector.yaml:/etc/otel/otel-collector.yaml:ro"]
++  prometheus:
++    profiles: [observability]
++    image: prom/prometheus:v3.16.0
++    command: ["--config.file=/etc/prometheus/prometheus.yaml", "--web.enable-otlp-receiver", "--storage.tsdb.retention.time=7d"]
++    ports: ["127.0.0.1:9090:9090"]
++    volumes: ["./infra/observability/prometheus.yaml:/etc/prometheus/prometheus.yaml:ro", "./infra/observability/alerts.yaml:/etc/prometheus/alerts.yaml:ro", "prometheus:/prometheus"]
++  loki:
++    profiles: [observability]
++    image: grafana/loki:3.7.8
++    command: ["-config.file=/etc/loki/loki.yaml"]
++    volumes: ["./infra/observability/loki.yaml:/etc/loki/loki.yaml:ro", "loki:/var/loki"]
++  tempo:
++    profiles: [observability]
++    image: grafana/tempo:3.0.6
++    command: ["-config.file=/etc/tempo/tempo.yaml"]
++    user: root # só em desenvolvimento, para gravar no volume
++    volumes: ["./infra/observability/tempo.yaml:/etc/tempo/tempo.yaml:ro", "tempo:/var/tempo"]
++  grafana:
++    profiles: [observability]
++    image: grafana/grafana:13.3.3
++    environment: { GF_AUTH_ANONYMOUS_ENABLED: "true", GF_AUTH_ANONYMOUS_ORG_ROLE: Admin } # só local (porta presa ao 127.0.0.1)
++    ports: ["127.0.0.1:3002:3000"] # 3000 é a loja
++    volumes:
++      - ./infra/observability/grafana/datasources:/etc/grafana/provisioning/datasources:ro
++      - ./infra/observability/grafana/dashboards.yaml:/etc/grafana/provisioning/dashboards/shop.yaml:ro
++      - ./infra/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
++volumes: { pg: {}, temporal: {}, clickhouse: {}, prometheus: {}, loki: {}, tempo: {} }
+diff --git a/infra/Dockerfile b/infra/Dockerfile
+index d932a31..f0a7502 100644
+--- a/infra/Dockerfile
++++ b/infra/Dockerfile
+@@ -10,4 +10,4 @@ ENV NODE_ENV=production
+ ARG SERVICE
+ ENV SERVICE=$SERVICE
+ USER node
+-CMD ["sh", "-c", "cd services/$SERVICE && exec ../../node_modules/.bin/tsx src/main.ts"]
++CMD ["sh", "-c", "cd services/$SERVICE && exec ../../node_modules/.bin/tsx --import ../../packages/platform/src/telemetry.ts src/main.ts"]
+diff --git a/infra/k8s/base/config.yaml b/infra/k8s/base/config.yaml
+index cd0e8c9..176af21 100644
+--- a/infra/k8s/base/config.yaml
++++ b/infra/k8s/base/config.yaml
+@@ -13,6 +13,7 @@ data:
+   CATALOG_URL: "http://catalog:4002"
+   CLICKHOUSE_DATABASE: "shop"
+   CLICKHOUSE_URL: "http://clickhouse:8123"
++  FLAGD_HOST: "flagd"
+   FRAUD_MAX_AMOUNT_CENTS: "1000000"
+   FRAUD_MAX_ATTEMPTS_HOUR: "10"
+   FRAUD_MAX_DECLINES_DAY: "3"
+@@ -25,6 +26,9 @@ data:
+   OPENSEARCH_URL: "http://opensearch:9200"
+   ORDER_TIMEOUT_SECONDS: "900"
+   ORDER_URL: "http://order:4004"
++  OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel-collector.observability:4318"
++  OTEL_TRACES_SAMPLER: "parentbased_traceidratio"
++  OTEL_TRACES_SAMPLER_ARG: "1"
+   PAYMENT_PROVIDER: "fake"
+   PAYMENT_URL: "http://payment:4006"
+   RECOMMENDATION_URL: "http://recommendation:4010"
+diff --git a/infra/k8s/base/flagd.yaml b/infra/k8s/base/flagd.yaml
+new file mode 100644
+index 0000000..1cbb82b
+--- /dev/null
++++ b/infra/k8s/base/flagd.yaml
+@@ -0,0 +1,43 @@
++# Feature flags. As regras estão em flags.json: alterar no Git -> Argo CD aplica -> flagd recarrega sem reiniciar.
++apiVersion: apps/v1
++kind: Deployment
++metadata:
++  name: flagd
++  labels: { app: flagd }
++spec:
++  replicas: 1
++  selector: { matchLabels: { app: flagd } }
++  template:
++    metadata:
++      labels: { app: flagd }
++    spec:
++      enableServiceLinks: false
++      automountServiceAccountToken: false
++      securityContext: { runAsNonRoot: true, runAsUser: 65532 }
++      containers:
++        - name: flagd
++          image: ghcr.io/open-feature/flagd:v0.19.0
++          args: [start, --uri, "file:/flags/flags.json"]
++          ports:
++            - { name: sync, containerPort: 8015 }
++            - { name: management, containerPort: 8014 }
++          readinessProbe: { httpGet: { path: /readyz, port: management } }
++          livenessProbe: { httpGet: { path: /healthz, port: management } }
++          resources:
++            requests: { cpu: 20m, memory: 32Mi }
++            limits: { memory: 128Mi }
++          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
++          # sem subPath: assim a mudança do ConfigMap chega ao arquivo
++          volumeMounts: [{ name: flags, mountPath: /flags, readOnly: true }]
++      volumes:
++        - name: flags
++          configMap: { name: shop-flags }
++---
++apiVersion: v1
++kind: Service
++metadata:
++  name: flagd
++spec:
++  selector: { app: flagd }
++  ports:
++    - { name: sync, port: 8015, targetPort: sync }
+diff --git a/infra/k8s/base/flags.json b/infra/k8s/base/flags.json
+new file mode 100644
+index 0000000..160528d
+--- /dev/null
++++ b/infra/k8s/base/flags.json
+@@ -0,0 +1,8 @@
++{
++  "$schema": "https://flagd.dev/schema/v0/flags.json",
++  "flags": {
++    "checkout": { "state": "ENABLED", "variants": { "on": true, "off": false }, "defaultVariant": "on" },
++    "search": { "state": "ENABLED", "variants": { "on": true, "off": false }, "defaultVariant": "on" },
++    "recommendations": { "state": "ENABLED", "variants": { "on": true, "off": false }, "defaultVariant": "on" }
++  }
++}
+diff --git a/infra/k8s/base/kustomization.yaml b/infra/k8s/base/kustomization.yaml
+index ace3073..6c0f52f 100644
+--- a/infra/k8s/base/kustomization.yaml
++++ b/infra/k8s/base/kustomization.yaml
+@@ -1,3 +1,7 @@
+ apiVersion: kustomize.config.k8s.io/v1beta1
+ kind: Kustomization
+-resources: [apps.yaml, config.yaml, gateway.yaml]
++resources: [apps.yaml, config.yaml, gateway.yaml, flagd.yaml]
++configMapGenerator:
++  - name: shop-flags
++    files: [flags.json]
++    options: { disableNameSuffixHash: true }
+diff --git a/infra/k8s/overlays/production/config.yaml b/infra/k8s/overlays/production/config.yaml
+index 9f282d7..691221d 100644
+--- a/infra/k8s/overlays/production/config.yaml
++++ b/infra/k8s/overlays/production/config.yaml
+@@ -12,3 +12,5 @@ data:
+   TEMPORAL_ADDRESS: temporal.example.internal:7233
+   CLICKHOUSE_URL: http://clickhouse.example.internal:8123
+   PAYMENT_PROVIDER: stripe
++  # guarda 20% dos traces (métricas e logs continuam completos)
++  OTEL_TRACES_SAMPLER_ARG: "0.2"
+diff --git a/infra/observability/alerts.yaml b/infra/observability/alerts.yaml
+new file mode 100644
+index 0000000..69646cb
+--- /dev/null
++++ b/infra/observability/alerts.yaml
+@@ -0,0 +1,29 @@
++groups:
++  - name: shop
++    rules:
++      - alert: TaxaDeErro5xxAlta
++        expr: |
++          sum by (job) (rate(http_server_request_duration_seconds_count{http_response_status_code=~"5.."}[5m]))
++            / sum by (job) (rate(http_server_request_duration_seconds_count[5m])) > 0.05
++        for: 5m
++        labels: { severity: critical }
++        annotations: { summary: "{{ $labels.job }}: mais de 5% de respostas 5xx" }
++      - alert: LatenciaAlta
++        expr: histogram_quantile(0.95, sum by (job, le) (rate(http_server_request_duration_seconds_bucket[5m]))) > 1
++        for: 10m
++        labels: { severity: warning }
++        annotations: { summary: "{{ $labels.job }}: p95 acima de 1s" }
++      - alert: OutboxParado
++        expr: max by (job) (shop_outbox_oldest_age_seconds) > 120
++        for: 2m
++        labels: { severity: critical }
++        annotations: { summary: "{{ $labels.job }}: eventos sem publicar há mais de 2 min" }
++      - alert: DeadLetters
++        expr: max by (job) (shop_dead_letters) > 0
++        labels: { severity: warning }
++        annotations: { summary: "{{ $labels.job }}: há eventos em dead_letters" }
++      - alert: ColetorFora
++        expr: up{job="otel-collector"} == 0
++        for: 2m
++        labels: { severity: critical }
++        annotations: { summary: "OpenTelemetry Collector fora do ar" }
+diff --git a/infra/observability/grafana/dashboards.yaml b/infra/observability/grafana/dashboards.yaml
+new file mode 100644
+index 0000000..f5b6cba
+--- /dev/null
++++ b/infra/observability/grafana/dashboards.yaml
+@@ -0,0 +1,6 @@
++apiVersion: 1
++providers:
++  - name: shop
++    folder: Loja
++    type: file
++    options: { path: /var/lib/grafana/dashboards }
+diff --git a/infra/observability/grafana/dashboards/shop.json b/infra/observability/grafana/dashboards/shop.json
+new file mode 100644
+index 0000000..c94ef77
+--- /dev/null
++++ b/infra/observability/grafana/dashboards/shop.json
+@@ -0,0 +1,210 @@
++{
++ "uid": "shop",
++ "title": "Loja - visão geral",
++ "schemaVersion": 41,
++ "time": {
++  "from": "now-1h",
++  "to": "now"
++ },
++ "refresh": "30s",
++ "templating": {
++  "list": [
++   {
++    "name": "service",
++    "type": "query",
++    "datasource": {
++     "type": "prometheus",
++     "uid": "prometheus"
++    },
++    "query": "label_values(http_server_request_duration_seconds_count, job)",
++    "includeAll": true,
++    "allValue": ".+",
++    "multi": true,
++    "refresh": 2,
++    "current": {
++     "text": "All",
++     "value": "$__all"
++    }
++   }
++  ]
++ },
++ "panels": [
++  {
++   "id": 1,
++   "title": "Requisições por segundo",
++   "type": "timeseries",
++   "gridPos": {
++    "x": 0,
++    "y": 0,
++    "w": 8,
++    "h": 8
++   },
++   "datasource": {
++    "type": "prometheus",
++    "uid": "prometheus"
++   },
++   "targets": [
++    {
++     "refId": "A",
++     "expr": "sum by (job) (rate(http_server_request_duration_seconds_count{job=~\"$service\"}[$__rate_interval]))",
++     "legendFormat": "{{job}}"
++    }
++   ],
++   "fieldConfig": {
++    "defaults": {
++     "unit": "reqps"
++    },
++    "overrides": []
++   }
++  },
++  {
++   "id": 2,
++   "title": "Erros 5xx por segundo",
++   "type": "timeseries",
++   "gridPos": {
++    "x": 8,
++    "y": 0,
++    "w": 8,
++    "h": 8
++   },
++   "datasource": {
++    "type": "prometheus",
++    "uid": "prometheus"
++   },
++   "targets": [
++    {
++     "refId": "A",
++     "expr": "sum by (job) (rate(http_server_request_duration_seconds_count{job=~\"$service\",http_response_status_code=~\"5..\"}[$__rate_interval]))",
++     "legendFormat": "{{job}}"
++    }
++   ],
++   "fieldConfig": {
++    "defaults": {
++     "unit": "reqps"
++    },
++    "overrides": []
++   }
++  },
++  {
++   "id": 3,
++   "title": "Latência p95",
++   "type": "timeseries",
++   "gridPos": {
++    "x": 16,
++    "y": 0,
++    "w": 8,
++    "h": 8
++   },
++   "datasource": {
++    "type": "prometheus",
++    "uid": "prometheus"
++   },
++   "targets": [
++    {
++     "refId": "A",
++     "expr": "histogram_quantile(0.95, sum by (job, le) (rate(http_server_request_duration_seconds_bucket{job=~\"$service\"}[$__rate_interval])))",
++     "legendFormat": "{{job}}"
++    }
++   ],
++   "fieldConfig": {
++    "defaults": {
++     "unit": "s"
++    },
++    "overrides": []
++   }
++  },
++  {
++   "id": 4,
++   "title": "Eventos de domínio (última hora)",
++   "type": "timeseries",
++   "gridPos": {
++    "x": 0,
++    "y": 8,
++    "w": 8,
++    "h": 8
++   },
++   "datasource": {
++    "type": "prometheus",
++    "uid": "prometheus"
++   },
++   "targets": [
++    {
++     "refId": "A",
++     "expr": "sum by (type) (increase(shop_events_published_total[1h]))",
++     "legendFormat": "{{type}}"
++    }
++   ]
++  },
++  {
++   "id": 5,
++   "title": "Outbox: idade do mais antigo",
++   "type": "timeseries",
++   "gridPos": {
++    "x": 8,
++    "y": 8,
++    "w": 8,
++    "h": 8
++   },
++   "datasource": {
++    "type": "prometheus",
++    "uid": "prometheus"
++   },
++   "targets": [
++    {
++     "refId": "A",
++     "expr": "max by (job) (shop_outbox_oldest_age_seconds{job=~\"$service\"})",
++     "legendFormat": "{{job}}"
++    }
++   ],
++   "fieldConfig": {
++    "defaults": {
++     "unit": "s"
++    },
++    "overrides": []
++   }
++  },
++  {
++   "id": 6,
++   "title": "Dead letters",
++   "type": "stat",
++   "gridPos": {
++    "x": 16,
++    "y": 8,
++    "w": 8,
++    "h": 8
++   },
++   "datasource": {
++    "type": "prometheus",
++    "uid": "prometheus"
++   },
++   "targets": [
++    {
++     "refId": "A",
++     "expr": "max by (job) (shop_dead_letters{job=~\"$service\"})",
++     "legendFormat": "{{job}}"
++    }
++   ]
++  },
++  {
++   "id": 7,
++   "title": "Logs",
++   "type": "logs",
++   "gridPos": {
++    "x": 0,
++    "y": 16,
++    "w": 24,
++    "h": 8
++   },
++   "datasource": {
++    "type": "loki",
++    "uid": "loki"
++   },
++   "targets": [
++    {
++     "refId": "A",
++     "expr": "{service_name=~\"$service\"}"
++    }
++   ]
++  }
++ ]
++}
+\ No newline at end of file
+diff --git a/infra/observability/grafana/datasources/datasources.yaml b/infra/observability/grafana/datasources/datasources.yaml
+new file mode 100644
+index 0000000..e83d791
+--- /dev/null
++++ b/infra/observability/grafana/datasources/datasources.yaml
+@@ -0,0 +1,25 @@
++apiVersion: 1
++datasources:
++  - name: Prometheus
++    uid: prometheus
++    type: prometheus
++    url: http://prometheus:9090
++    isDefault: true
++  - name: Loki
++    uid: loki
++    type: loki
++    url: http://loki:3100
++    jsonData:
++      derivedFields:
++        - { name: trace, matcherType: label, matcherRegex: trace_id, datasourceUid: tempo, url: "$${__value.raw}" }
++  - name: Tempo
++    uid: tempo
++    type: tempo
++    url: http://tempo:3200
++    jsonData:
++      tracesToLogsV2:
++        datasourceUid: loki
++        customQuery: true
++        query: '{service_name=~".+"} | trace_id="$${__trace.traceId}"'
++        spanStartTimeShift: -5m
++        spanEndTimeShift: 5m
+diff --git a/infra/observability/loki.yaml b/infra/observability/loki.yaml
+new file mode 100644
+index 0000000..d0be383
+--- /dev/null
++++ b/infra/observability/loki.yaml
+@@ -0,0 +1,19 @@
++# Instância única com disco local. Em produção grande, use armazenamento de objetos.
++auth_enabled: false
++server: { http_listen_port: 3100 }
++common:
++  path_prefix: /var/loki
++  replication_factor: 1
++  ring: { kvstore: { store: inmemory } }
++  storage:
++    filesystem: { chunks_directory: /var/loki/chunks, rules_directory: /var/loki/rules }
++schema_config:
++  configs:
++    - from: 2026-01-01
++      store: tsdb
++      object_store: filesystem
++      schema: v13
++      index: { prefix: index_, period: 24h }
++limits_config: { allow_structured_metadata: true, retention_period: 168h }
++compactor: { working_directory: /var/loki/compactor, retention_enabled: true, delete_request_store: filesystem }
++analytics: { reporting_enabled: false }
+diff --git a/infra/observability/otel-collector.yaml b/infra/observability/otel-collector.yaml
+new file mode 100644
+index 0000000..0dc231d
+--- /dev/null
++++ b/infra/observability/otel-collector.yaml
+@@ -0,0 +1,29 @@
++# Recebe tudo dos serviços via OTLP e distribui: traces -> Tempo, métricas -> Prometheus, logs -> Loki.
++receivers:
++  otlp:
++    protocols:
++      grpc: { endpoint: 0.0.0.0:4317 }
++      http: { endpoint: 0.0.0.0:4318 }
++processors:
++  memory_limiter: { check_interval: 1s, limit_mib: 400, spike_limit_mib: 100 }
++  batch: {}
++exporters:
++  otlp_grpc/tempo:
++    endpoint: tempo:4317
++    tls: { insecure: true }
++  otlp_http/prometheus:
++    endpoint: http://prometheus:9090/api/v1/otlp
++  otlp_http/loki:
++    endpoint: http://loki:3100/otlp
++extensions:
++  health_check: { endpoint: 0.0.0.0:13133 }
++service:
++  extensions: [health_check]
++  telemetry:
++    metrics:
++      readers:
++        - pull: { exporter: { prometheus: { host: 0.0.0.0, port: 8888 } } }
++  pipelines:
++    traces: { receivers: [otlp], processors: [memory_limiter, batch], exporters: [otlp_grpc/tempo] }
++    metrics: { receivers: [otlp], processors: [memory_limiter, batch], exporters: [otlp_http/prometheus] }
++    logs: { receivers: [otlp], processors: [memory_limiter, batch], exporters: [otlp_http/loki] }
+diff --git a/infra/observability/prometheus.yaml b/infra/observability/prometheus.yaml
+new file mode 100644
+index 0000000..199af08
+--- /dev/null
++++ b/infra/observability/prometheus.yaml
+@@ -0,0 +1,7 @@
++global: { scrape_interval: 15s, evaluation_interval: 15s }
++rule_files: [alerts.yaml]
++otlp:
++  promote_resource_attributes: [service.name, service.instance.id]
++scrape_configs:
++  - job_name: otel-collector
++    static_configs: [{ targets: ["otel-collector:8888"] }]
+diff --git a/infra/observability/tempo.yaml b/infra/observability/tempo.yaml
+new file mode 100644
+index 0000000..0df8901
+--- /dev/null
++++ b/infra/observability/tempo.yaml
+@@ -0,0 +1,12 @@
++server: { http_listen_port: 3200 }
++distributor:
++  receivers:
++    otlp:
++      protocols:
++        grpc: { endpoint: 0.0.0.0:4317 }
++storage:
++  trace:
++    backend: local
++    wal: { path: /var/tempo/wal }
++    local: { path: /var/tempo/blocks }
++usage_report: { reporting_enabled: false }
+diff --git a/package.json b/package.json
+index 1fdda4a..bf73ef5 100644
+--- a/package.json
++++ b/package.json
+@@ -1 +1 @@
+-{"name":"ecommerce","private":true,"type":"module","packageManager":"pnpm@10.28.0","scripts":{"dev":"node scripts/env.mjs && turbo run dev --concurrency=20","test":"vitest run","typecheck":"tsc --noEmit -p tsconfig.json","build":"turbo run build","env:sync":"node scripts/env.mjs"},"devDependencies":{"@temporalio/testing":"^1.28.0","@types/node":"^24.19.5","@types/pg":"^8.23.1","tsx":"^4.23.16","turbo":"^2.11.17","typescript":"^5.9.3","vitest":"^5.1.2"},"dependencies":{"@aws-sdk/client-s3":"^3.1197.0","@fastify/rate-limit":"^11.3.1","@grpc/grpc-js":"^1.14.7","@grpc/proto-loader":"^0.8.1","@nestjs/common":"^12.7.6","@nestjs/core":"^12.7.6","@nestjs/platform-fastify":"^12.7.6","@shop/contracts":"workspace:*","@shop/platform":"workspace:*","@temporalio/activity":"^1.28.0","@temporalio/client":"^1.28.0","@temporalio/common":"^1.28.0","@temporalio/worker":"^1.28.0","@temporalio/workflow":"^1.28.0","better-auth":"^1.7.32","drizzle-orm":"^0.45.4","fastify":"^5.12.10","ioredis":"^6.2.0","jose":"^6.3.1","kafkajs":"^2.2.4","pg":"^8.23.1","reflect-metadata":"^0.2.2","rxjs":"^7.8.2","zod":"^4.6.7"},"engines":{"node":">=22"}}
+\ No newline at end of file
++{"name":"ecommerce","private":true,"type":"module","packageManager":"pnpm@10.28.0","scripts":{"dev":"node scripts/env.mjs && turbo run dev --concurrency=20","test":"vitest run","typecheck":"tsc --noEmit -p tsconfig.json","build":"turbo run build","env:sync":"node scripts/env.mjs"},"devDependencies":{"@temporalio/testing":"^1.28.0","@types/node":"^24.19.5","@types/pg":"^8.23.1","tsx":"^4.23.16","turbo":"^2.11.17","typescript":"^5.9.3","vitest":"^5.1.2"},"dependencies":{"@aws-sdk/client-s3":"^3.1197.0","@fastify/rate-limit":"^11.3.1","@grpc/grpc-js":"^1.14.7","@grpc/proto-loader":"^0.8.1","@nestjs/common":"^12.7.6","@nestjs/core":"^12.7.6","@nestjs/platform-fastify":"^12.7.6","@openfeature/core":"^1.12.0","@openfeature/flagd-provider":"^0.18.1","@openfeature/server-sdk":"^1.23.0","@opentelemetry/api":"^1.10.0","@opentelemetry/api-logs":"^0.223.0","@opentelemetry/core":"^3.2.0","@opentelemetry/instrumentation":"^0.303.0","@opentelemetry/instrumentation-grpc":"^0.303.0","@opentelemetry/instrumentation-http":"^0.303.0","@opentelemetry/instrumentation-ioredis":"^0.75.0","@opentelemetry/instrumentation-kafkajs":"^0.36.0","@opentelemetry/instrumentation-pg":"^0.80.0","@opentelemetry/instrumentation-undici":"^0.37.0","@opentelemetry/sdk-node":"^0.303.0","@shop/contracts":"workspace:*","@shop/platform":"workspace:*","@temporalio/activity":"^1.28.0","@temporalio/client":"^1.28.0","@temporalio/common":"^1.28.0","@temporalio/worker":"^1.28.0","@temporalio/workflow":"^1.28.0","better-auth":"^1.7.32","drizzle-orm":"^0.45.4","fastify":"^5.12.10","ioredis":"^6.2.0","jose":"^6.3.1","kafkajs":"^2.2.4","pg":"^8.23.1","reflect-metadata":"^0.2.2","rxjs":"^7.8.2","zod":"^4.6.7"},"engines":{"node":">=22"}}
+\ No newline at end of file
+diff --git a/packages/platform/package.json b/packages/platform/package.json
+index f6e6f51..d499c02 100644
+--- a/packages/platform/package.json
++++ b/packages/platform/package.json
+@@ -1 +1 @@
+-{"name":"@shop/platform","private":true,"type":"module","exports":{".":"./src/index.ts","./temporal":"./src/temporal.ts"}}
++{"name":"@shop/platform","private":true,"type":"module","exports":{".":"./src/index.ts","./temporal":"./src/temporal.ts","./flags":"./src/flags.ts"}}
+diff --git a/packages/platform/src/bus.ts b/packages/platform/src/bus.ts
+index f1e9d08..ebbf2da 100644
+--- a/packages/platform/src/bus.ts
++++ b/packages/platform/src/bus.ts
+@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
+ import { Kafka, logLevel } from "kafkajs";
+ import { TOPIC, type Event, type EventMap, type EventType } from "@shop/contracts";
+ import type { Db, Tx } from "./db.ts";
++import { meter, withTraceparent } from "./trace.ts";
+ 
+ export interface Bus {
+   publish(key: string, event: Event): Promise<void>;
+@@ -79,10 +80,11 @@ export async function flushOutbox(db: Db, bus: Bus): Promise<number> {
+   return db.transaction(async (tx) => {
+     const lock = await tx.execute(sql`SELECT pg_try_advisory_xact_lock(2) AS ok`);
+     if (!lock.rows[0]!.ok) return 0;
+-    const { rows } = await tx.execute(sql`SELECT seq, id, type, key, data FROM outbox
++    const { rows } = await tx.execute(sql`SELECT seq, id, type, key, data, traceparent FROM outbox
+       WHERE published_at IS NULL ORDER BY seq LIMIT 100`);
+     for (const r of rows as any[]) {
+-      await bus.publish(r.key, { id: r.id, type: r.type, data: r.data });
++      await withTraceparent(r.traceparent, () => bus.publish(r.key, { id: r.id, type: r.type, data: r.data }));
++      meter().createCounter("shop.events.published", { description: "eventos de domínio publicados" }).add(1, { type: r.type });
+       await tx.execute(sql`UPDATE outbox SET published_at = now(), data = data - 'paymentToken' - 'card' WHERE seq = ${r.seq}`);
+     }
+     return rows.length;
+diff --git a/packages/platform/src/db.ts b/packages/platform/src/db.ts
+index 106845b..891518c 100644
+--- a/packages/platform/src/db.ts
++++ b/packages/platform/src/db.ts
+@@ -3,6 +3,7 @@ import { sql } from "drizzle-orm";
+ import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
+ import pg from "pg";
+ import type { EventMap, EventType } from "@shop/contracts";
++import { currentTraceparent, meter } from "./trace.ts";
+ 
+ export type Db = NodePgDatabase & { $client: pg.Pool };
+ export type Tx = Parameters<Parameters<NodePgDatabase["transaction"]>[0]>[0];
+@@ -10,6 +11,8 @@ export type Tx = Parameters<Parameters<NodePgDatabase["transaction"]>[0]>[0];
+ const BASE = `
+ CREATE TABLE IF NOT EXISTS outbox (seq bigserial PRIMARY KEY, id uuid NOT NULL, type text NOT NULL,
+   key text NOT NULL, data jsonb NOT NULL, published_at timestamptz);
++ALTER TABLE outbox ADD COLUMN IF NOT EXISTS traceparent text;
++ALTER TABLE outbox ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now();
+ CREATE INDEX IF NOT EXISTS outbox_pending ON outbox (seq) WHERE published_at IS NULL;
+ CREATE TABLE IF NOT EXISTS inbox (event_id uuid PRIMARY KEY);
+ CREATE TABLE IF NOT EXISTS dead_letters (event_id uuid PRIMARY KEY, event jsonb NOT NULL, error text NOT NULL,
+@@ -31,11 +34,32 @@ export async function openDb(url: string, schema: string): Promise<Db> {
+   } finally {
+     c.release();
+   }
++  observeQueues(pool);
+   return drizzle(pool);
+ }
+ 
++/** Métricas do outbox e das dead letters (base dos alertas). */
++function observeQueues(pool: pg.Pool) {
++  const pending = meter().createObservableGauge("shop.outbox.pending", { description: "eventos ainda não publicados" });
++  const age = meter().createObservableGauge("shop.outbox.oldest_age", { unit: "s", description: "idade do evento pendente mais antigo" });
++  const dead = meter().createObservableGauge("shop.dead_letters", { description: "eventos que desistimos de processar" });
++  meter().addBatchObservableCallback(async (result) => {
++    try {
++      const { rows } = await pool.query(`SELECT
++        (SELECT count(*) FROM outbox WHERE published_at IS NULL)::int AS pending,
++        (SELECT coalesce(extract(epoch FROM now() - min(created_at)), 0) FROM outbox WHERE published_at IS NULL)::float AS age,
++        (SELECT count(*) FROM dead_letters)::int AS dead`);
++      result.observe(pending, rows[0].pending);
++      result.observe(age, rows[0].age);
++      result.observe(dead, rows[0].dead);
++    } catch {
++      // banco indisponível ou encerrando: fica sem amostra neste intervalo
++    }
++  }, [pending, age, dead]);
++}
++
+ /** Outbox: chame dentro da MESMA transação que altera os dados. */
+ export async function emit<K extends EventType>(tx: Tx, type: K, data: EventMap[K]) {
+-  await tx.execute(sql`INSERT INTO outbox (id, type, key, data)
+-    VALUES (${randomUUID()}, ${type}, ${"orderId" in data ? data.orderId : data.productId}, ${JSON.stringify(data)}::jsonb)`);
++  await tx.execute(sql`INSERT INTO outbox (id, type, key, data, traceparent)
++    VALUES (${randomUUID()}, ${type}, ${"orderId" in data ? data.orderId : data.productId}, ${JSON.stringify(data)}::jsonb, ${currentTraceparent()})`);
+ }
+diff --git a/packages/platform/src/flags.ts b/packages/platform/src/flags.ts
+new file mode 100644
+index 0000000..f761f50
+--- /dev/null
++++ b/packages/platform/src/flags.ts
+@@ -0,0 +1,16 @@
++/**
++ * Feature flags com OpenFeature + flagd (as regras ficam em um JSON versionado no Git).
++ * Sem FLAGD_HOST, ou com o flagd fora do ar no início, vale o valor padrão do código.
++ * Modo in-process: a avaliação é local e as últimas regras recebidas continuam valendo se o flagd cair.
++ */
++import { FlagdProvider } from "@openfeature/flagd-provider";
++import { OpenFeature } from "@openfeature/server-sdk";
++
++export function featureFlags() {
++  const host = process.env.FLAGD_HOST;
++  if (host)
++    OpenFeature.setProvider(new FlagdProvider({ host, port: Number(process.env.FLAGD_SYNC_PORT ?? 8015), resolverType: "in-process" }));
++  const client = OpenFeature.getClient();
++  return (flag: string, fallback: boolean, userId?: string) =>
++    client.getBooleanValue(flag, fallback, userId ? { targetingKey: userId } : {});
++}
+diff --git a/packages/platform/src/http.ts b/packages/platform/src/http.ts
+index 618a9ec..5afb340 100644
+--- a/packages/platform/src/http.ts
++++ b/packages/platform/src/http.ts
+@@ -2,6 +2,8 @@ import "reflect-metadata";
+ import { timingSafeEqual } from "node:crypto";
+ import { Catch, HttpException, type ArgumentsHost, type ExceptionFilter, type Type } from "@nestjs/common";
+ import { NestFactory } from "@nestjs/core";
++import { context, trace } from "@opentelemetry/api";
++import { getRPCMetadata } from "@opentelemetry/core";
+ import { FastifyAdapter, type NestFastifyApplication } from "@nestjs/platform-fastify";
+ import type { FastifyInstance } from "fastify";
+ import { z } from "zod";
+@@ -32,6 +34,14 @@ const same = (a: string, b: string) => a.length === b.length && timingSafeEqual(
+ export async function serve(module: Type, port: number, opts: { internal?: boolean; open?: string[]; setup?: (f: FastifyInstance) => Promise<unknown> } = {}) {
+   const app = await NestFactory.create<NestFastifyApplication>(module, new FastifyAdapter(), { rawBody: true, logger: ["error", "warn"] });
+   app.useGlobalFilters(new Errors());
++  // nome do span e métricas por rota (`/orders/:id`), não por URL
++  app.getHttpAdapter().getInstance().addHook("onRequest", async (req) => {
++    const route = req.routeOptions.url;
++    if (!route) return;
++    const metadata = getRPCMetadata(context.active());
++    if (metadata) metadata.route = route;
++    trace.getActiveSpan()?.updateName(`${req.method} ${route}`).setAttribute("http.route", route);
++  });
+   if (opts.internal) {
+     const token = env("INTERNAL_TOKEN", "dev-internal-token");
+     const open = ["/health", ...(opts.open ?? [])];
+diff --git a/packages/platform/src/telemetry.ts b/packages/platform/src/telemetry.ts
+new file mode 100644
+index 0000000..add4a1e
+--- /dev/null
++++ b/packages/platform/src/telemetry.ts
+@@ -0,0 +1,64 @@
++/**
++ * OpenTelemetry. Carregado com `--import` ANTES do serviço, para instrumentar as bibliotecas.
++ * Sem OTEL_EXPORTER_OTLP_ENDPOINT nada é ligado (testes e desenvolvimento simples não mudam).
++ * Os padrões OTEL_* (amostragem, atributos, protocolo) valem normalmente.
++ */
++import { register } from "node:module";
++import { hostname } from "node:os";
++import { basename } from "node:path";
++import { format } from "node:util";
++
++if (process.env.OTEL_EXPORTER_OTLP_ENDPOINT) {
++  process.env.OTEL_SERVICE_NAME ||= process.env.SERVICE || basename(process.cwd());
++  process.env.OTEL_TRACES_EXPORTER ||= "otlp";
++  process.env.OTEL_METRICS_EXPORTER ||= "otlp";
++  process.env.OTEL_LOGS_EXPORTER ||= "otlp";
++  process.env.OTEL_METRIC_EXPORT_INTERVAL ||= "15000";
++  // sem isto, réplicas do mesmo serviço sobrescrevem as métricas umas das outras
++  process.env.OTEL_RESOURCE_ATTRIBUTES = [`service.instance.id=${hostname()}-${process.pid}`, process.env.OTEL_RESOURCE_ATTRIBUTES].filter(Boolean).join(",");
++
++  // necessário para instrumentar bibliotecas importadas via ESM
++  register("@opentelemetry/instrumentation/hook.mjs", import.meta.url);
++
++  const { NodeSDK } = await import("@opentelemetry/sdk-node");
++  const { HttpInstrumentation } = await import("@opentelemetry/instrumentation-http");
++  const { UndiciInstrumentation } = await import("@opentelemetry/instrumentation-undici");
++  const { PgInstrumentation } = await import("@opentelemetry/instrumentation-pg");
++  const { IORedisInstrumentation } = await import("@opentelemetry/instrumentation-ioredis");
++  const { KafkaJsInstrumentation } = await import("@opentelemetry/instrumentation-kafkajs");
++  const { GrpcInstrumentation } = await import("@opentelemetry/instrumentation-grpc");
++  const { logs, SeverityNumber } = await import("@opentelemetry/api-logs");
++
++  const sdk = new NodeSDK({
++    instrumentations: [
++      new HttpInstrumentation({ ignoreIncomingRequestHook: (req) => req.url === "/health" }),
++      // requireParent: o polling do outbox e de métricas não vira um trace por consulta
++      new UndiciInstrumentation({ requireParentforSpans: true }),
++      new PgInstrumentation({ requireParentSpan: true }),
++      new IORedisInstrumentation({ requireParentSpan: true }),
++      new KafkaJsInstrumentation(),
++      new GrpcInstrumentation(),
++    ],
++  });
++  sdk.start();
++
++  // console.* continua no stdout e também vai para o Loki, com trace_id do contexto atual
++  const logger = logs.getLogger("console");
++  for (const [method, severityNumber, severityText] of [
++    ["log", SeverityNumber.INFO, "INFO"], ["info", SeverityNumber.INFO, "INFO"],
++    ["warn", SeverityNumber.WARN, "WARN"], ["error", SeverityNumber.ERROR, "ERROR"],
++  ] as const) {
++    const original = console[method].bind(console);
++    console[method] = (...args: unknown[]) => {
++      original(...args);
++      logger.emit({ severityNumber, severityText, body: format(...args) });
++    };
++  }
++
++  process.once("SIGTERM", () => {
++    void sdk.shutdown().catch(() => {}).finally(() => {
++      // se ninguém mais trata o sinal (ex.: worker do Temporal), encerra como antes
++      if (process.listenerCount("SIGTERM") === 0) process.kill(process.pid, "SIGTERM");
++    });
++  });
++}
+diff --git a/packages/platform/src/temporal-workflow-interceptors.ts b/packages/platform/src/temporal-workflow-interceptors.ts
+new file mode 100644
+index 0000000..620d3dc
+--- /dev/null
++++ b/packages/platform/src/temporal-workflow-interceptors.ts
+@@ -0,0 +1,20 @@
++/** Roda no sandbox determinístico: só repassa o cabeçalho de trace do workflow para as atividades. */
++import type { WorkflowInterceptorsFactory } from "@temporalio/workflow";
++
++export const TRACE_HEADER = "traceparent";
++
++export const interceptors: WorkflowInterceptorsFactory = () => {
++  let trace: Record<string, any> = {};
++  return {
++    inbound: [{
++      execute(input, next) {
++        const header = input.headers[TRACE_HEADER];
++        if (header) trace = { [TRACE_HEADER]: header };
++        return next(input);
++      },
++    }],
++    outbound: [{
++      scheduleActivity: (input, next) => next({ ...input, headers: { ...input.headers, ...trace } }),
++    }],
++  };
++};
+diff --git a/packages/platform/src/temporal.ts b/packages/platform/src/temporal.ts
+index f4b10ab..178cdc6 100644
+--- a/packages/platform/src/temporal.ts
++++ b/packages/platform/src/temporal.ts
+@@ -1,6 +1,38 @@
++import { fileURLToPath } from "node:url";
++import { SpanKind, SpanStatusCode, trace } from "@opentelemetry/api";
++import { activityInfo } from "@temporalio/activity";
+ import { Client, Connection } from "@temporalio/client";
+-import { NativeConnection, Worker } from "@temporalio/worker";
++import { defaultPayloadConverter } from "@temporalio/common";
++import { NativeConnection, Worker, type ActivityInterceptorsFactory } from "@temporalio/worker";
+ import { env } from "./http.ts";
++import { currentTraceparent, withTraceparent } from "./trace.ts";
++
++const TRACE_HEADER = "traceparent";
++
++/** Continua, em cada atividade, o trace de quem iniciou o workflow. */
++const traceActivity: ActivityInterceptorsFactory = () => ({
++  inbound: {
++    execute(input, next) {
++      const header = input.headers[TRACE_HEADER];
++      const parent = header ? defaultPayloadConverter.fromPayload<string>(header) : null;
++      const { activityType, attempt, workflowExecution } = activityInfo();
++      return withTraceparent(parent, () => trace.getTracer("shop").startActiveSpan(`activity ${activityType}`, {
++        kind: SpanKind.CONSUMER,
++        attributes: { "temporal.workflow.id": workflowExecution?.workflowId ?? "", "temporal.activity.attempt": attempt },
++      }, async (span) => {
++        try {
++          return await next(input);
++        } catch (e) {
++          span.recordException(e as Error);
++          span.setStatus({ code: SpanStatusCode.ERROR });
++          throw e;
++        } finally {
++          span.end();
++        }
++      }));
++    },
++  },
++});
+ 
+ /** Com `TEMPORAL_API_KEY` (Temporal Cloud) a conexão usa TLS. */
+ function options() {
+@@ -13,13 +45,28 @@ function options() {
+ 
+ export async function temporalClient() {
+   const { connection, namespace } = options();
+-  return new Client({ connection: await Connection.connect(connection), namespace });
++  return new Client({
++    connection: await Connection.connect(connection), namespace,
++    interceptors: {
++      workflow: [{
++        start(input, next) {
++          const parent = currentTraceparent();
++          if (!parent) return next(input);
++          return next({ ...input, headers: { ...input.headers, [TRACE_HEADER]: defaultPayloadConverter.toPayload(parent) } });
++        },
++      }],
++    },
++  });
+ }
+ 
+ export async function runWorker(taskQueue: string, activities: object, workflowsPath?: string) {
+   const { connection, namespace } = options();
+   const worker = await Worker.create({
+     connection: await NativeConnection.connect(connection), namespace, taskQueue, activities, workflowsPath,
++    interceptors: {
++      activity: [traceActivity],
++      workflowModules: workflowsPath ? [fileURLToPath(new URL("./temporal-workflow-interceptors.ts", import.meta.url))] : [],
++    },
+   });
+   worker.run().catch((e) => {
+     console.error("worker do Temporal parou", e);
+diff --git a/packages/platform/src/trace.ts b/packages/platform/src/trace.ts
+new file mode 100644
+index 0000000..6ea848c
+--- /dev/null
++++ b/packages/platform/src/trace.ts
+@@ -0,0 +1,18 @@
++/** Utilitários de contexto e métricas. Sem SDK ligado, tudo aqui é no-op. */
++import { context, metrics, propagation, ROOT_CONTEXT } from "@opentelemetry/api";
++
++/** Contexto atual em formato W3C, para guardar junto de um dado (ex.: outbox). */
++export function currentTraceparent(): string | null {
++  const carrier: Record<string, string> = {};
++  propagation.inject(context.active(), carrier);
++  return carrier.traceparent ?? null;
++}
++
++/** Executa `fn` como continuação do trace guardado. */
++export function withTraceparent<T>(traceparent: string | null | undefined, fn: () => T): T {
++  if (!traceparent) return fn();
++  return context.with(propagation.extract(ROOT_CONTEXT, { traceparent }), fn);
++}
++
++// preguiçoso: o meter só é pedido depois que o SDK subiu
++export const meter = () => metrics.getMeter("shop");
+diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
+index d235529..209b0d8 100644
+--- a/pnpm-lock.yaml
++++ b/pnpm-lock.yaml
+@@ -29,6 +29,48 @@ importers:
+       '@nestjs/platform-fastify':
+         specifier: ^12.7.6
+         version: 12.7.6(@nestjs/common@12.7.6(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@12.7.6(@nestjs/common@12.7.6(reflect-metadata@0.2.2)(rxjs@7.8.2))(reflect-metadata@0.2.2)(rxjs@7.8.2))(rxjs@7.8.2)
++      '@openfeature/core':
++        specifier: ^1.12.0
++        version: 1.12.0
++      '@openfeature/flagd-provider':
++        specifier: ^0.18.1
++        version: 0.18.1(@grpc/grpc-js@1.14.7)(@openfeature/core@1.12.0)(@openfeature/server-sdk@1.23.0(@openfeature/core@1.12.0))
++      '@openfeature/server-sdk':
++        specifier: ^1.23.0
++        version: 1.23.0(@openfeature/core@1.12.0)
++      '@opentelemetry/api':
++        specifier: ^1.10.0
++        version: 1.10.0
++      '@opentelemetry/api-logs':
++        specifier: ^0.223.0
++        version: 0.223.0
++      '@opentelemetry/core':
++        specifier: ^3.2.0
++        version: 3.2.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/instrumentation':
++        specifier: ^0.303.0
++        version: 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/instrumentation-grpc':
++        specifier: ^0.303.0
++        version: 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/instrumentation-http':
++        specifier: ^0.303.0
++        version: 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/instrumentation-ioredis':
++        specifier: ^0.75.0
++        version: 0.75.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/instrumentation-kafkajs':
++        specifier: ^0.36.0
++        version: 0.36.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/instrumentation-pg':
++        specifier: ^0.80.0
++        version: 0.80.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/instrumentation-undici':
++        specifier: ^0.37.0
++        version: 0.37.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/sdk-node':
++        specifier: ^0.303.0
++        version: 0.303.0(@opentelemetry/api@1.10.0)
+       '@shop/contracts':
+         specifier: workspace:*
+         version: link:packages/contracts
+@@ -52,10 +94,10 @@ importers:
+         version: 1.28.0(long@5.3.2)(protobufjs@8.8.1)
+       better-auth:
+         specifier: ^1.7.32
+-        version: 1.7.32(@types/react@19.3.4)(drizzle-orm@0.45.4(@types/pg@8.23.1)(kysely@0.29.10)(pg@8.23.1))(next@16.5.3(@types/node@24.19.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(pg@8.23.1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vitest@5.1.2(@types/node@24.19.5)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)))
++        version: 1.7.32(@opentelemetry/api@1.10.0)(@types/react@19.3.4)(drizzle-orm@0.45.4(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(kysely@0.29.10)(pg@8.23.1))(next@16.5.3(@opentelemetry/api@1.10.0)(@types/node@24.19.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(pg@8.23.1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vitest@5.1.2(@opentelemetry/api@1.10.0)(@types/node@24.19.5)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1)))
+       drizzle-orm:
+         specifier: ^0.45.4
+-        version: 0.45.4(@types/pg@8.23.1)(kysely@0.29.10)(pg@8.23.1)
++        version: 0.45.4(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(kysely@0.29.10)(pg@8.23.1)
+       fastify:
+         specifier: ^5.12.10
+         version: 5.12.10
+@@ -101,25 +143,31 @@ importers:
+         version: 5.9.3
+       vitest:
+         specifier: ^5.1.2
+-        version: 5.1.2(@types/node@24.19.5)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16))
++        version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@24.19.5)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1))
+ 
+   apps/admin:
+     dependencies:
++      '@opentelemetry/api':
++        specifier: ^1.10.0
++        version: 1.10.0
+       '@shop/ui':
+         specifier: workspace:*
+         version: link:../../packages/ui
+       '@tanstack/react-query':
+         specifier: ^5.108.10
+         version: 5.108.10(@types/react@19.3.4)(react@19.3.1)
++      '@vercel/otel':
++        specifier: ^2.3.0
++        version: 2.3.0(@opentelemetry/api-logs@0.223.0)(@opentelemetry/api@1.10.0)(@opentelemetry/instrumentation@0.303.0(@opentelemetry/api@1.10.0))(@opentelemetry/resources@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace-base@2.12.0(@opentelemetry/api@1.10.0))
+       next:
+         specifier: ^16.5.3
+-        version: 16.5.3(@types/node@24.19.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
++        version: 16.5.3(@opentelemetry/api@1.10.0)(@types/node@24.19.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+       next-intl:
+         specifier: ^4.17.5
+-        version: 4.17.5(@swc/helpers@0.5.24)(@types/react@19.3.4)(next@16.5.3(@types/node@24.19.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)
++        version: 4.17.5(@swc/helpers@0.5.24)(@types/react@19.3.4)(next@16.5.3(@opentelemetry/api@1.10.0)(@types/node@24.19.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)
+       nuqs:
+         specifier: ^2.10.3
+-        version: 2.10.3(next@16.5.3(@types/node@24.19.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)
++        version: 2.10.3(next@16.5.3(@opentelemetry/api@1.10.0)(@types/node@24.19.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)
+       react:
+         specifier: ^19.3.1
+         version: 19.3.1
+@@ -151,6 +199,9 @@ importers:
+       '@mercadopago/sdk-react':
+         specifier: ^1.2.0
+         version: 1.2.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
++      '@opentelemetry/api':
++        specifier: ^1.10.0
++        version: 1.10.0
+       '@shop/ui':
+         specifier: workspace:*
+         version: link:../../packages/ui
+@@ -163,15 +214,18 @@ importers:
+       '@tanstack/react-query':
+         specifier: ^5.108.10
+         version: 5.108.10(@types/react@19.3.4)(react@19.3.1)
++      '@vercel/otel':
++        specifier: ^2.3.0
++        version: 2.3.0(@opentelemetry/api-logs@0.223.0)(@opentelemetry/api@1.10.0)(@opentelemetry/instrumentation@0.303.0(@opentelemetry/api@1.10.0))(@opentelemetry/resources@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace-base@2.12.0(@opentelemetry/api@1.10.0))
+       next:
+         specifier: ^16.5.3
+-        version: 16.5.3(@types/node@24.19.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
++        version: 16.5.3(@opentelemetry/api@1.10.0)(@types/node@24.19.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+       next-intl:
+         specifier: ^4.17.5
+-        version: 4.17.5(@swc/helpers@0.5.24)(@types/react@19.3.4)(next@16.5.3(@types/node@24.19.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)
++        version: 4.17.5(@swc/helpers@0.5.24)(@types/react@19.3.4)(next@16.5.3(@opentelemetry/api@1.10.0)(@types/node@24.19.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)
+       nuqs:
+         specifier: ^2.10.3
+-        version: 2.10.3(next@16.5.3(@types/node@24.19.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)
++        version: 2.10.3(next@16.5.3(@opentelemetry/api@1.10.0)(@types/node@24.19.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)
+       react:
+         specifier: ^19.3.1
+         version: 19.3.1
+@@ -224,7 +278,7 @@ importers:
+         version: 2.1.1
+       next-intl:
+         specifier: ^4.17.5
+-        version: 4.17.5(@swc/helpers@0.5.24)(@types/react@19.3.4)(next@16.5.3(@types/node@24.19.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)
++        version: 4.17.5(@swc/helpers@0.5.24)(@types/react@19.3.4)(next@16.5.3(@opentelemetry/api@1.10.0)(@types/node@24.19.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)
+       tailwind-merge:
+         specifier: ^3.7.3
+         version: 3.7.3
+@@ -234,7 +288,7 @@ importers:
+         version: 19.3.4
+       next:
+         specifier: ^16.5.3
+-        version: 16.5.3(@types/node@24.19.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
++        version: 16.5.3(@opentelemetry/api@1.10.0)(@types/node@24.19.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+       react:
+         specifier: ^19.3.1
+         version: 19.3.1
+@@ -1221,6 +1275,257 @@ packages:
+     resolution: {integrity: sha512-mhnBGOEFngMqupzVZ3fN0kiDrb5SMM9mXnG3FE4FlUSR+wRlaUr1P5GGvTc7aaiZfW5ZtDwPMILuy7IyNpIE4g==}
+     engines: {node: '>= 20.19.0'}
+ 
++  '@openfeature/core@1.12.0':
++    resolution: {integrity: sha512-7PCPzyd1OC19begz30+CRknFB0ChtyaZUhk7YWrk+Bov1fpVw0HYkTXtoxxsvPfDZB9P9WsT7uixN+Z8f9+bcA==}
++
++  '@openfeature/flagd-core@5.1.0':
++    resolution: {integrity: sha512-66swN1Dq2TJtA5f/zv6iFGFfJZhV/4eCOLty5/rUw+CiSLabz6n5z1YZWb6T8lRVO9wKWEU5IQuM2T8UFsOqlQ==}
++    peerDependencies:
++      '@openfeature/core': '>=1.6.0'
++
++  '@openfeature/flagd-provider@0.18.1':
++    resolution: {integrity: sha512-4xpJTfCctFRb2KddJw1HILSpbgFRzPsyBrVPEWYQjOYq02sm6mdFGdNQ/CN4epS5iaDbYpZc7NNMafUbX3M/9Q==}
++    peerDependencies:
++      '@grpc/grpc-js': ~1.8.0 || ~1.9.0 || ~1.10.0 || ~1.11.0 || ~1.12.0 || ~1.13.0 || ~1.14.0
++      '@openfeature/server-sdk': ^1.17.0
++
++  '@openfeature/server-sdk@1.23.0':
++    resolution: {integrity: sha512-JWeLvltJIV0AFgOfbw7hK9b9Rw/5wWq+RMhCIU9sJtAqarxr8hSPglG+JAGGhYdElAz3Qwe9W3ApWyPNkQEyqg==}
++    engines: {node: '>=20'}
++    peerDependencies:
++      '@openfeature/core': ^1.12.0
++
++  '@opentelemetry/api-config@0.303.0':
++    resolution: {integrity: sha512-tpMc1X29W4e7YH8BzHxXPZJUXVQ8QwEngXUVq0QgzlgB8IhBIh7MvZ8EO8t1HWAo1Jo3ZX0FEqEMYpHwn2DBzw==}
++    engines: {node: '>=8.0.0'}
++
++  '@opentelemetry/api-logs@0.223.0':
++    resolution: {integrity: sha512-Oepm6etVPFCn0VWB1t833iOTgz1eYBDUPxcrOR/XvwzD1+Ag9VzSPSrrKAFNJ/haatj+8CXbG47pZXvdNQKDJw==}
++    engines: {node: '>=8.0.0'}
++
++  '@opentelemetry/api@1.10.0':
++    resolution: {integrity: sha512-lMkyes8iHrG+mk6WH7X70MdCLI2RS0FwNBY1PyQ8UemaijE2m5mv5A0Niy3HtbYTFrgkUEQjFMXmSAk2hQDuPQ==}
++    engines: {node: '>=8.0.0'}
++
++  '@opentelemetry/context-async-hooks@3.2.0':
++    resolution: {integrity: sha512-ce43U2ucbiyYvHwIZY25l1F07ildh0YOGczVkaGONfJNNwG7Ztvea5XKQiBkzgRITk53GiBoeo4MQz/QPh8b7Q==}
++    engines: {node: '>=22.15.0'}
++    peerDependencies:
++      '@opentelemetry/api': '>=1.0.0 <1.11.0'
++
++  '@opentelemetry/core@2.12.0':
++    resolution: {integrity: sha512-1HsSAuvT4/my0QrXWsyXFdWjKaPeCHsismKZgEEIb8NK13LP6DrMRlsUbvD/0F9mDWK3xDom9AMv3IscxgOnOQ==}
++    engines: {node: ^18.19.0 || >=20.6.0}
++    peerDependencies:
++      '@opentelemetry/api': '>=1.0.0 <1.10.0'
++
++  '@opentelemetry/core@3.2.0':
++    resolution: {integrity: sha512-Hh6syhhRVNkgHAnFbW8Hcw/To9OfPkPhJpM6YHLloVZA9qNpnhTozadMFZf0yk6rEea05vymb4zWHnZfYEi+Qg==}
++    engines: {node: '>=22.15.0'}
++    peerDependencies:
++      '@opentelemetry/api': '>=1.10.0 <1.11.0'
++
++  '@opentelemetry/exporter-logs-otlp-grpc@0.303.0':
++    resolution: {integrity: sha512-zQSeq9V6HmLU8LlK9dbI6AifUew3GyvbTrmo1ocAMErBn3jCYErCGdDpWcLZ9ASU2oerrNKvoFPoXrcrpCGzRA==}
++    engines: {node: '>=22.15.0'}
++    peerDependencies:
++      '@opentelemetry/api': ^1.10.0
++
++  '@opentelemetry/exporter-logs-otlp-http@0.303.0':
++    resolution: {integrity: sha512-h30WnnqpTmPHaQnIf65YgLgsmomD40jsgfFYPqpEVPv5dFKM79Tul2VW1ubMK66i4GhSvGJ8wN3QncF1vNJvpg==}
++    engines: {node: '>=22.15.0'}
++    peerDependencies:
++      '@opentelemetry/api': ^1.10.0
++
++  '@opentelemetry/exporter-logs-otlp-proto@0.303.0':
++    resolution: {integrity: sha512-sZZUtBKyhHXxfZ2iHdMDAjxZBJUn0x+7pj7iLe32AgA2WOUQJlzzlwUA6itEjWJ3KKpA61mooj4Rv+GSbW5xKw==}
++    engines: {node: '>=22.15.0'}
++    peerDependencies:
++      '@opentelemetry/api': ^1.10.0
++
++  '@opentelemetry/exporter-metrics-otlp-grpc@0.303.0':
++    resolution: {integrity: sha512-O8jtDaRXekIUyNjUk1NFoK9dCFbHAQ7DtKQd3/vYjUomazdnZGlKTvVhB8zfSgdAt/O5ey51+77NoV748L/WCQ==}
++    engines: {node: '>=22.15.0'}
++    peerDependencies:
++      '@opentelemetry/api': ^1.10.0
++
++  '@opentelemetry/exporter-metrics-otlp-http@0.303.0':
++    resolution: {integrity: sha512-D5SN7LC04rSjB3DbeBuvnTMwZSItTFB0d2DsQhXtr068i5Ux47oImw67KjMqiEizajsAb+pr2V+7kMhrOFlGlQ==}
++    engines: {node: '>=22.15.0'}
++    peerDependencies:
++      '@opentelemetry/api': ^1.10.0
++
++  '@opentelemetry/exporter-metrics-otlp-proto@0.303.0':
++    resolution: {integrity: sha512-CrEHUeHBkDFADey+sQKr7jl2MAstW7iYpL1HOfjrQxODeGfmW2Q/DhXKDc29vFygSv/d/vCiZYF5n+XtZkdygA==}
++    engines: {node: '>=22.15.0'}
++    peerDependencies:
++      '@opentelemetry/api': ^1.10.0
++
++  '@opentelemetry/exporter-prometheus@0.303.0':
++    resolution: {integrity: sha512-m4PbBN8iOeJOYKp0StV/2zsoi768oBpuN3UZEB0PuxFBmjFbq3Pl2b93OW8C8iXz8oONBhQB0em3scDVL4XG0w==}
++    engines: {node: '>=22.15.0'}
++    peerDependencies:
++      '@opentelemetry/api': '>=1.10.0 <1.11.0'
++
++  '@opentelemetry/exporter-trace-otlp-grpc@0.303.0':
++    resolution: {integrity: sha512-phpwy+AvD1/S5ueqtMUS7iK88/OtGIRxVKUVGrUFjMpebCc6hSK0/Y6k1iYQX1fNS7C8C537dk18iYn/TRCaZQ==}
++    engines: {node: '>=22.15.0'}
++    peerDependencies:
++      '@opentelemetry/api': ^1.10.0
++
++  '@opentelemetry/exporter-trace-otlp-http@0.303.0':
++    resolution: {integrity: sha512-w05aFlzZa08fTfqmRPXK9/5t7ncPsqfpws9r7Hv3JqHHP18hIETszt5lG9nI9ue4C5PLRNEKRKJuJZu67ZX7ow==}
++    engines: {node: '>=22.15.0'}
++    peerDependencies:
++      '@opentelemetry/api': ^1.10.0
++
++  '@opentelemetry/exporter-trace-otlp-proto@0.303.0':
++    resolution: {integrity: sha512-Vk53A9OMZSViPiFkODw7kiLL8qx/dzEi8zGDmwKQz6NgMaR4nNaviweq8yuHbB2LK4PvAPStulgJBS4D6LSpGg==}
++    engines: {node: '>=22.15.0'}
++    peerDependencies:
++      '@opentelemetry/api': ^1.10.0
++
++  '@opentelemetry/exporter-zipkin@3.2.0':
++    resolution: {integrity: sha512-PJ/9r28gfvIIm2vqdXEQYSipMrVgmDLk7ic5dx21YtmIhzoZMw6p6ZmSsikm141cvVXSwGKJ5U26ues7ptt3bQ==}
++    engines: {node: '>=22.15.0'}
++    peerDependencies:
++      '@opentelemetry/api': ^1.10.0
++
++  '@opentelemetry/instrumentation-grpc@0.303.0':
++    resolution: {integrity: sha512-KsXSpScnRi0+hEug5MzdbdtZEskLeaEzXEnFXSuoBQ9KQ0ocmDsvapVGAcfjdjqcX2Jdx8qUiuhF2b21byL0tw==}
++    engines: {node: '>=22.15.0'}
++    peerDependencies:
++      '@opentelemetry/api': ^1.10.0
++
++  '@opentelemetry/instrumentation-http@0.303.0':
++    resolution: {integrity: sha512-G2FtoUyYMIb5x5zilnfIlJQfUYkT9yIGA7x6j3WRq+wPg/veTXFRPD91t7v8F3e0KtT0Aug4jurHYH7TPlWfuw==}
++    engines: {node: '>=22.15.0'}
++    peerDependencies:
++      '@opentelemetry/api': ^1.10.0
++
++  '@opentelemetry/instrumentation-ioredis@0.75.0':
++    resolution: {integrity: sha512-/aVMnuyeQv6md7Txb26SzdfSVwZSDr3FdLyTkhaQIl5tuQMzpP0RdxelZr6IofapjWf+eQYXDckHSlTB0UClbg==}
++    engines: {node: '>=22.15.0'}
++    peerDependencies:
++      '@opentelemetry/api': ^1.10.0
++
++  '@opentelemetry/instrumentation-kafkajs@0.36.0':
++    resolution: {integrity: sha512-w8d2Z3SImZP36gOS/PI8bLzxn0vLQCwbDaseucnlD82NdNwzHWkilI/pMWLsb/BCDv/qYCTvimDbcSsOSyrXQg==}
++    engines: {node: '>=22.15.0'}
++    peerDependencies:
++      '@opentelemetry/api': ^1.10.0
++
++  '@opentelemetry/instrumentation-pg@0.80.0':
++    resolution: {integrity: sha512-lTnU6Hfif0q7VV4ctFoVZ/vrOZ+CwA+xzo29CC3JkhrQCNrQwxWIePT3UfCBa/m07opy7k8CjxckcA17C/HTIg==}
++    engines: {node: '>=22.15.0'}
++    peerDependencies:
++      '@opentelemetry/api': ^1.10.0
++
++  '@opentelemetry/instrumentation-undici@0.37.0':
++    resolution: {integrity: sha512-R35PNdwhKkpiarA4AgomIRxeYKLSo0ACvXGhQa1AjGs1PhN2RvpsfsrhiXSXchQRftwXI1ayWgCNIAqW/Q/y5w==}
++    engines: {node: '>=22.15.0'}
++    peerDependencies:
++      '@opentelemetry/api': ^1.10.0
++
++  '@opentelemetry/instrumentation@0.303.0':
++    resolution: {integrity: sha512-BTCCgUDsRu9qwlnHUci2sqgfijGenAMbWCH0lbekfHZWj22Gor2ijXy2IJhBf7Bb0M11XCRoGbfOuVAEwVuMHA==}
++    engines: {node: '>=22.15.0'}
++    peerDependencies:
++      '@opentelemetry/api': '>=1.10.0 <1.11.0'
++
++  '@opentelemetry/otlp-exporter-base@0.303.0':
++    resolution: {integrity: sha512-K/gTSRau7NC3H7FTg0aY1mRNTMdwwhZtvoUCkDS2jv7EltRkDIrQHEfx3LRwZIOgvUQxXZEHGvbkWJKp7oLaoQ==}
++    engines: {node: '>=22.15.0'}
++    peerDependencies:
++      '@opentelemetry/api': ^1.10.0
++
++  '@opentelemetry/otlp-grpc-exporter-base@0.303.0':
++    resolution: {integrity: sha512-dqBotOun+VZVThMno4Cj5TeDHDbyXYWNa1dGm4ICBZJIooSjjubbdfW+yoLLSlAtiVXIuQTRlLen4llN1UI4pQ==}
++    engines: {node: '>=22.15.0'}
++    peerDependencies:
++      '@opentelemetry/api': ^1.10.0
++
++  '@opentelemetry/otlp-transformer@0.303.0':
++    resolution: {integrity: sha512-K+U69Hqx0dzgWo7Y1UhE3Y2W3JFAhO2kw++0eHcMMQNBBtooVf5RrvbwWfIrQV5iPitEQEBkp87eTMFz8bBwlA==}
++    engines: {node: '>=22.15.0'}
++    peerDependencies:
++      '@opentelemetry/api': '>=1.10.0 <1.11.0'
++
++  '@opentelemetry/propagator-b3@3.2.0':
++    resolution: {integrity: sha512-tPsswTLrvqWNGG+YHEBf7BeOFmWijQaeWvPeL5tG2WZzgWB62UqjT+wJJcxKK1IYjsd4Y3NHi0JB6Rzih67PEw==}
++    engines: {node: '>=22.15.0'}
++    peerDependencies:
++      '@opentelemetry/api': '>=1.10.0 <1.11.0'
++
++  '@opentelemetry/redis-common@0.39.0':
++    resolution: {integrity: sha512-LwhsURMcyCigjnQHni9RAt0ezrVRxcb6kIE2UTbVI1cxxteeH8mTpPV7xBOVEG2GEm1GniEPLeVkXFHgiIw3xg==}
++    engines: {node: '>=22.15.0'}
++
++  '@opentelemetry/resources@2.12.0':
++    resolution: {integrity: sha512-+rSRoOdln6NhXTVcBdHSlZxJDNzwxadeweK2ltZO3tVtfp6aklABc06xclDk6ovRR+EiGgIcSbh/6NgjFhnb3A==}
++    engines: {node: ^18.19.0 || >=20.6.0}
++    peerDependencies:
++      '@opentelemetry/api': '>=1.3.0 <1.10.0'
++
++  '@opentelemetry/resources@3.2.0':
++    resolution: {integrity: sha512-eMWIdtAd3Yu41Tk+a4dUJT8lq9jkfNZcvDPyml2cuwKDUUNUdlHeuGwX/TnEH7dxpfagHgideFrLK2D0ly+rEg==}
++    engines: {node: '>=22.15.0'}
++    peerDependencies:
++      '@opentelemetry/api': '>=1.10.0 <1.11.0'
++
++  '@opentelemetry/sdk-config@0.303.0':
++    resolution: {integrity: sha512-wVo8FB8sgYJfhyfrj951x8Xe7T3Ei4acpQrpDwlETwxnTBx63KGw0+nFQlGLNbwztM89cWkkAh6kW8YueVGWyw==}
++    engines: {node: '>=22.15.0'}
++    peerDependencies:
++      '@opentelemetry/api': ^1.10.0
++
++  '@opentelemetry/sdk-logs@3.2.0':
++    resolution: {integrity: sha512-bo2Z99Bpefm8m5h78kitE0LwM1wSvasZYBwteeVgLOyjIbmvrraKxOmDzd8eLa9lgEwH3n374MK/gBFeKUowdQ==}
++    engines: {node: '>=22.15.0'}
++    peerDependencies:
++      '@opentelemetry/api': '>=1.10.0 <1.11.0'
++
++  '@opentelemetry/sdk-metrics@3.2.0':
++    resolution: {integrity: sha512-dHwuqtMX6F+4FyaZ0PFuaD6NLWQICMb5bCxc4lq5y3Ho++NkK0+Do1NjPMh/ZzsBSJf5x9Y1rOmU2JiM2Gj3dQ==}
++    engines: {node: '>=22.15.0'}
++    peerDependencies:
++      '@opentelemetry/api': '>=1.10.0 <1.11.0'
++
++  '@opentelemetry/sdk-node@0.303.0':
++    resolution: {integrity: sha512-kLtb8d4/dz1PG1jGJMg7S1suFwtgkGuMeHNea0dki6SNG9CFzEJfAw4mYp137Jp8wNit1pV7nsSAqZ/Xi6E9zg==}
++    engines: {node: '>=22.15.0'}
++    peerDependencies:
++      '@opentelemetry/api': '>=1.10.0 <1.11.0'
++
++  '@opentelemetry/sdk-trace-base@2.12.0':
++    resolution: {integrity: sha512-JOERgZCxRM06FEJ5kEWxlSRChah6MmXDx3KwCruqEv/iEyLkTokCSemf2y1w8oIHtfrr8EVTpzebq/31vn2Cpg==}
++    engines: {node: ^18.19.0 || >=20.6.0}
++    deprecated: Use @opentelemetry/sdk-trace package
++    peerDependencies:
++      '@opentelemetry/api': '>=1.3.0 <1.10.0'
++
++  '@opentelemetry/sdk-trace@2.12.0':
++    resolution: {integrity: sha512-ImVuRQ6faOsTi1Wna88s2avgrrf/iDgXPigIeynkUhjstMuoQUDOJXgkez2j1mlU4btjXcXBGa+q7qKFYR3GsA==}
++    engines: {node: ^18.19.0 || >=20.6.0}
++    peerDependencies:
++      '@opentelemetry/api': '>=1.3.0 <1.10.0'
++
++  '@opentelemetry/sdk-trace@3.2.0':
++    resolution: {integrity: sha512-l8haEKX6004e121EPakzaiifhpvhU0skl4/HMh+8BNfN1AWuswSZXMgFLXdjEvAbDnqrwMAKbDD1oRPlEp86NA==}
++    engines: {node: '>=22.15.0'}
++    peerDependencies:
++      '@opentelemetry/api': '>=1.10.0 <1.11.0'
++
++  '@opentelemetry/semantic-conventions@1.45.0':
++    resolution: {integrity: sha512-aOP45mbcOKbQVvFWfQmgoOPT8R2iwbbbgl83k4CujGV9BrJhFr3qG55MFpwFs4YLabpuW3HhzUY9eQxPlDqaZw==}
++    engines: {node: '>=14'}
++
++  '@opentelemetry/sql-common@0.43.2':
++    resolution: {integrity: sha512-83JvZyt1al1igB4fkdUAq5E7OeU1gp11lcRC4SgwaWV7YBy8fB4sIBDVNPjoutbU0Mw1V3NwLl45XMjy3lP1aA==}
++    engines: {node: '>=22.15.0'}
++    peerDependencies:
++      '@opentelemetry/api': ^1.10.0
++
+   '@oxc-project/types@0.164.0':
+     resolution: {integrity: sha512-1JjEcP70HexWwqyVcprAljkmeuPuX455ayiUrqnbXEt3NeN/N0+qxCkln3Gywccyd625TfmrqY3nwoLyKO6r6g==}
+ 
+@@ -1955,6 +2260,12 @@ packages:
+   '@types/node@24.19.5':
+     resolution: {integrity: sha512-ec/rFZqAUZi/EC7ULlCz+5PA1LhVyJRuKosNWxIwxqmTBl2s3HrNfHePxJboPKzzjPl4POoSp1b0bSyrjz2sRQ==}
+ 
++  '@types/pg-pool@2.0.7':
++    resolution: {integrity: sha512-U4CwmGVQcbEuqpyju8/ptOKg6gEC+Tqsvj2xS9o1g71bUh8twxnC6ZL5rZKCsGN0iyH0CwgUyc9VR5owNQF9Ng==}
++
++  '@types/pg@8.15.6':
++    resolution: {integrity: sha512-NoaMtzhxOrubeL/7UZuNTrejB4MPAJ0RpxZqXQf2qXuVlTPuG6Y8p4u9dKRaue4yjmC7ZhzVO2/Yyyn25znrPQ==}
++
+   '@types/pg@8.23.1':
+     resolution: {integrity: sha512-fKVHpikPdg4GKks3JuLEhvwSyvwzF23hnabPy6DD8ljVbC7+6J5dQzdv4arV6jqq57djnMgs1HKBxX4P8aBI3A==}
+ 
+@@ -1966,6 +2277,18 @@ packages:
+   '@types/react@19.3.4':
+     resolution: {integrity: sha512-T+yZThgNTZ3fbdj82vUZZMO8JtHd6YiHXHhd65LkIyi8wrWmc3rMXgQsFM0M7AqNqkr+A0Yvvg9+Do6MlK5GbA==}
+ 
++  '@vercel/otel@2.3.0':
++    resolution: {integrity: sha512-A9OSxGMeemIE2rUzw2zlj9dFXDCp54tzuY6kvKixR+WcxMDPSB/xVV4TDHkGqUXsHbKARR8aeenJm+Or/NSnTA==}
++    engines: {node: ^18.19.0 || >=20.6.0}
++    peerDependencies:
++      '@opentelemetry/api': '>=1.9.0 <2.0.0'
++      '@opentelemetry/api-logs': '>=0.200.0 <0.300.0'
++      '@opentelemetry/instrumentation': '>=0.200.0 <0.300.0'
++      '@opentelemetry/resources': '>=2.0.0 <3.0.0'
++      '@opentelemetry/sdk-logs': '>=0.200.0 <0.300.0'
++      '@opentelemetry/sdk-metrics': '>=2.0.0 <3.0.0'
++      '@opentelemetry/sdk-trace-base': '>=2.0.0 <3.0.0'
++
+   '@vitest/mocker@5.1.2':
+     resolution: {integrity: sha512-UGc97wUIy0Ji2+9GxzHEJiOhiwkaukgE7VYcUNnjpX3sWnwQ8XogmNXX4WyOukxYgKb8Nh2XFa7KId0ZjpmVhQ==}
+     peerDependencies:
+@@ -2171,6 +2494,9 @@ packages:
+     resolution: {integrity: sha512-rNjApaLzuwaOTjCiT8lSDdGN1APCiqkChLMJxJPWLunPAt5fy8xgU9/jNOchV84wfIxrA0lRQB7oCT8jrn/wrQ==}
+     engines: {node: '>=6.0'}
+ 
++  cjs-module-lexer@2.3.0:
++    resolution: {integrity: sha512-lmNyBzi6iYiqyrExTctfmjd8tInx+dHu9PBomTfH5RXS53c27JMFJgzNv5TyAnm3PgGf+MLy0+Ws41/HlVxdKQ==}
++
+   class-variance-authority@0.7.1:
+     resolution: {integrity: sha512-Ka+9Trutv7G8M6WT6SeiRWz792K5qEqIGEGzXKhAE6xOWAY6pPH8U+9IY3oCMv6kqTmLsv7Xh/2w2RigkePMsg==}
+ 
+@@ -2338,6 +2664,9 @@ packages:
+   es-module-lexer@2.3.2:
+     resolution: {integrity: sha512-poHGpORABojJJucnV9KbOavETW8lBVnphkW77ER5/BQ5Fz7oXSoCNek7IH3vR5nRjdsEz926ibFYX8KtLQmdyw==}
+ 
++  es-module-lexer@3.0.6:
++    resolution: {integrity: sha512-dxejjGGOnn4W1HOwgTTXHJS6aFcjtxe78wgC5RqzukY/OtlU7xkXmWN0EwNfYvMO1obVaWVrghLsyqm8ego/qw==}
++
+   esbuild@0.28.2:
+     resolution: {integrity: sha512-HKVLS8dvII+xoKW9kmqxbRKrnWEXfJJr/FZhhJmiqIB0e053QNYFqOBouTMO/k5sID4MvCiUCvv8b9M4h32wIA==}
+     engines: {node: '>=18'}
+@@ -2409,6 +2738,9 @@ packages:
+     resolution: {integrity: sha512-2MftcOVXCs5YII+tXUdSK706AB409+18hNDeQ40caMsruZKs4VEONIea5VykWaeU/0Ajvgzgk2HzlSo3ksBo2Q==}
+     engines: {node: '>=20'}
+ 
++  forwarded-parse@2.2.0:
++    resolution: {integrity: sha512-jYQDJm+NayL3VZVE+tydz/Ja3dy8xurckRr9R1mmVkpdOdQlTqJktv4ZVDThu2iZj3mLZL/qpL3CKfJe1eS7Cw==}
++
+   fs-monkey@1.1.0:
+     resolution: {integrity: sha512-QMUezzXWII9EV5aTFXW1UBVUO77wYPpjqIF8/AviUCThNeSYZykpoTixUeaNNBwmCev0AMDWMAni+f8Hxb1IFw==}
+ 
+@@ -2449,6 +2781,14 @@ packages:
+   ieee754@1.2.1:
+     resolution: {integrity: sha512-dcyqhDvX1C46lXZcVqCpK+FtMRQVdIMN6/Df5js2zouUsqG7I6sFxitIC+7KYK29KdXOLHdu9zL4sFnoVQnqaA==}
+ 
++  import-in-the-middle@3.7.2:
++    resolution: {integrity: sha512-tBo4Mp1GpNam7jDZqMTKPW0ahC5EtlitIRU5O6Bfbk+GXC7ac6cwlQu2j/f7cevrXEisZQ+VlPMsDtvVJd4xoQ==}
++    engines: {node: '>=18'}
++
++  imurmurhash@0.1.4:
++    resolution: {integrity: sha512-JmXMZ6wuvDmLiHEml9ykzqO6lwFbof0GG4IkcGaENdCRDDmMVnny7s5HsIgHCbaq0w2MyPhDqkhTUgS2LU2PHA==}
++    engines: {node: '>=0.8.19'}
++
+   intl-messageformat@12.2.2:
+     resolution: {integrity: sha512-tDkCDsIeW9iuvFeowjsbwmGZbYUbnqVkanDlgkzUZl1H5Um7Tp7OJEHNeUpW5MQo5MxEM2XzPt8IZJ5TFv47YQ==}
+ 
+@@ -2494,6 +2834,10 @@ packages:
+   js-tokens@4.0.0:
+     resolution: {integrity: sha512-RdJUflcE3cUzKiMqQgsCu06FPu9UdIJO0beYbPhHN4k6apgJtifcoCtT9bcxOpYBtpD2kCM6Sbzg4CausW/PKQ==}
+ 
++  json-logic-engine@5.0.7:
++    resolution: {integrity: sha512-Q7L18Ds60urcXPfw2yNJgE21zJOqvoBvVLLHnvzH3NR1GfFeoDu+YxCdLsHBNYiWzO5UAsv3T77VaUVeslmbrA==}
++    engines: {node: '>=12.22.7'}
++
+   json-schema-ref-resolver@3.0.1:
+     resolution: {integrity: sha512-w+HwgljXpVwZ3IidoUR1qPZxSOQ+NRQWuVe6a5pe8XbHsNZE4UAwVPUvzZagn7yBKbJtt6UJnRFYbNTRPZI45Q==}
+ 
+@@ -2595,6 +2939,10 @@ packages:
+     resolution: {integrity: sha512-lyuxPGr/Wfhrlem2CL/UcnUc1zcqKAImBDzukY7Y5F/yQiNdko6+fRLevlw1HgMySw7f611UIY408EtxRSoK3Q==}
+     hasBin: true
+ 
++  lru-cache@11.6.8:
++    resolution: {integrity: sha512-i5hM0ZXY5JtjWdztpdosleuUR+K6aeGoSVFH/Z7lDjIqUnnBtE/2HtDUvlunLvWM1o/iGRUmjzV6mN1iDgtCyA==}
++    engines: {node: 20 || >=22}
++
+   magic-string@1.5.3:
+     resolution: {integrity: sha512-0sEF9Kk18C0lziFk/Dkn8b3q4pCSNp19gNJeWY1FfjMFAjIgq/PgGCq9qzwoTRSVNRkR+lNG0lM7wnsncgmB1w==}
+ 
+@@ -2663,6 +3011,9 @@ packages:
+       uglify-js:
+         optional: true
+ 
++  module-details-from-path@1.0.4:
++    resolution: {integrity: sha512-EGWKgxALGMgzvxYF1UyGTy0HXX/2vHLkw6+NvDKW2jypWbHpjQuj4UMcqQWXHERJhVGKikolT06G3bcKe4fi7w==}
++
+   ms@2.1.3:
+     resolution: {integrity: sha512-6FlzubTLZG3J2a/NVCAleEhjzq5oxgHyaCU9yYXvcLsvoVaHJq/s5xXI6/XXP6tz7R9xAOtHnSO/tXtF3WRTlA==}
+ 
+@@ -2892,6 +3243,10 @@ packages:
+     resolution: {integrity: sha512-Xf0nWe6RseziFMu+Ap9biiUbmplq6S9/p+7w7YXP/JBHhrUDDUhwa+vANyubuqfZWTveU//DYVGsDG7RKL/vEw==}
+     engines: {node: '>=0.10.0'}
+ 
++  require-in-the-middle@8.0.1:
++    resolution: {integrity: sha512-QT7FVMXfWOYFbeRBF6nu+I6tr2Tf3u0q8RIEjNob/heKY/nh7drD/k7eeMFmSQgnTtCzLDcCu/XEnpW2wk4xCQ==}
++    engines: {node: '>=9.3.0 || >=8.10.0 <9.0.0'}
++
+   ret@0.5.1:
+     resolution: {integrity: sha512-Z/nyvABwcRnRD2mMP7Kz6G1dFZZqX1mNErOnxF42OCQKE07b9k9hK9SQxHL3LFEZUdzQaLM4dId1E/E6Vm4WhA==}
+     engines: {node: '>=10'}
+@@ -3250,6 +3605,11 @@ packages:
+     resolution: {integrity: sha512-0pfFzegeDWJHJIAmTLRP2DwHjdF5s7jo9tuztdQxAhINCdvS+3nGINqPd00AphqJR/0LhANUS6/+7SCb98YOfA==}
+     engines: {node: '>=10'}
+ 
++  yaml@2.9.1:
++    resolution: {integrity: sha512-3NxN8+78OdzbT7C/WjGsyfPAtJaN3FNDsWxv7Y7mcDsT/oOmgW8BpyQQFFBnvZE3j9Y2Sdz1ULFLezL7Eb2yFw==}
++    engines: {node: '>= 14.6'}
++    hasBin: true
++
+   yargs-parser@21.1.1:
+     resolution: {integrity: sha512-tVpsJW7DdjecAiFpbIB1e3qxIQsE6NoPc5/eTdrbbIC4h0LVsWhnoa3g+m2HclBIujHzsxZ4VJVA+GUuc2/LBw==}
+     engines: {node: '>=12'}
+@@ -3449,7 +3809,7 @@ snapshots:
+ 
+   '@aws/lambda-invoke-store@0.3.0': {}
+ 
+-  '@better-auth/core@1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5)':
++  '@better-auth/core@1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5)':
+     dependencies:
+       '@better-auth/utils': 0.5.3
+       '@better-fetch/fetch': 1.3.3
+@@ -3459,39 +3819,41 @@ snapshots:
+       kysely: 0.29.10
+       nanostores: 1.5.5
+       zod: 4.6.7
++    optionalDependencies:
++      '@opentelemetry/api': 1.10.0
+ 
+-  '@better-auth/drizzle-adapter@1.7.32(@better-auth/core@1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5))(@better-auth/utils@0.5.3)(drizzle-orm@0.45.4(@types/pg@8.23.1)(kysely@0.29.10)(pg@8.23.1))':
++  '@better-auth/drizzle-adapter@1.7.32(@better-auth/core@1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5))(@better-auth/utils@0.5.3)(drizzle-orm@0.45.4(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(kysely@0.29.10)(pg@8.23.1))':
+     dependencies:
+-      '@better-auth/core': 1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5)
++      '@better-auth/core': 1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5)
+       '@better-auth/utils': 0.5.3
+     optionalDependencies:
+-      drizzle-orm: 0.45.4(@types/pg@8.23.1)(kysely@0.29.10)(pg@8.23.1)
++      drizzle-orm: 0.45.4(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(kysely@0.29.10)(pg@8.23.1)
+ 
+-  '@better-auth/kysely-adapter@1.7.32(@better-auth/core@1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5))(@better-auth/utils@0.5.3)(kysely@0.29.10)':
++  '@better-auth/kysely-adapter@1.7.32(@better-auth/core@1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5))(@better-auth/utils@0.5.3)(kysely@0.29.10)':
+     dependencies:
+-      '@better-auth/core': 1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5)
++      '@better-auth/core': 1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5)
+       '@better-auth/utils': 0.5.3
+     optionalDependencies:
+       kysely: 0.29.10
+ 
+-  '@better-auth/memory-adapter@1.7.32(@better-auth/core@1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5))(@better-auth/utils@0.5.3)':
++  '@better-auth/memory-adapter@1.7.32(@better-auth/core@1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5))(@better-auth/utils@0.5.3)':
+     dependencies:
+-      '@better-auth/core': 1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5)
++      '@better-auth/core': 1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5)
+       '@better-auth/utils': 0.5.3
+ 
+-  '@better-auth/mongo-adapter@1.7.32(@better-auth/core@1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5))(@better-auth/utils@0.5.3)':
++  '@better-auth/mongo-adapter@1.7.32(@better-auth/core@1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5))(@better-auth/utils@0.5.3)':
+     dependencies:
+-      '@better-auth/core': 1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5)
++      '@better-auth/core': 1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5)
+       '@better-auth/utils': 0.5.3
+ 
+-  '@better-auth/prisma-adapter@1.7.32(@better-auth/core@1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5))(@better-auth/utils@0.5.3)':
++  '@better-auth/prisma-adapter@1.7.32(@better-auth/core@1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5))(@better-auth/utils@0.5.3)':
+     dependencies:
+-      '@better-auth/core': 1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5)
++      '@better-auth/core': 1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5)
+       '@better-auth/utils': 0.5.3
+ 
+-  '@better-auth/telemetry@1.7.32(@better-auth/core@1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5))(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)':
++  '@better-auth/telemetry@1.7.32(@better-auth/core@1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5))(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)':
+     dependencies:
+-      '@better-auth/core': 1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5)
++      '@better-auth/core': 1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5)
+       '@better-auth/utils': 0.5.3
+       '@better-fetch/fetch': 1.3.3
+ 
+@@ -4085,6 +4447,320 @@ snapshots:
+ 
+   '@noble/hashes@2.5.1': {}
+ 
++  '@openfeature/core@1.12.0': {}
++
++  '@openfeature/flagd-core@5.1.0(@openfeature/core@1.12.0)':
++    dependencies:
++      '@openfeature/core': 1.12.0
++      imurmurhash: 0.1.4
++      json-logic-engine: 5.0.7
++      semver: 7.8.6
++
++  '@openfeature/flagd-provider@0.18.1(@grpc/grpc-js@1.14.7)(@openfeature/core@1.12.0)(@openfeature/server-sdk@1.23.0(@openfeature/core@1.12.0))':
++    dependencies:
++      '@grpc/grpc-js': 1.14.7
++      '@openfeature/flagd-core': 5.1.0(@openfeature/core@1.12.0)
++      '@openfeature/server-sdk': 1.23.0(@openfeature/core@1.12.0)
++      lru-cache: 11.6.8
++    transitivePeerDependencies:
++      - '@openfeature/core'
++
++  '@openfeature/server-sdk@1.23.0(@openfeature/core@1.12.0)':
++    dependencies:
++      '@openfeature/core': 1.12.0
++
++  '@opentelemetry/api-config@0.303.0': {}
++
++  '@opentelemetry/api-logs@0.223.0':
++    dependencies:
++      '@opentelemetry/api': 1.10.0
++
++  '@opentelemetry/api@1.10.0': {}
++
++  '@opentelemetry/context-async-hooks@3.2.0(@opentelemetry/api@1.10.0)':
++    dependencies:
++      '@opentelemetry/api': 1.10.0
++
++  '@opentelemetry/core@2.12.0(@opentelemetry/api@1.10.0)':
++    dependencies:
++      '@opentelemetry/api': 1.10.0
++      '@opentelemetry/semantic-conventions': 1.45.0
++
++  '@opentelemetry/core@3.2.0(@opentelemetry/api@1.10.0)':
++    dependencies:
++      '@opentelemetry/api': 1.10.0
++      '@opentelemetry/semantic-conventions': 1.45.0
++
++  '@opentelemetry/exporter-logs-otlp-grpc@0.303.0(@opentelemetry/api@1.10.0)':
++    dependencies:
++      '@opentelemetry/api': 1.10.0
++      '@opentelemetry/otlp-exporter-base': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/otlp-grpc-exporter-base': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/otlp-transformer': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/sdk-logs': 3.2.0(@opentelemetry/api@1.10.0)
++
++  '@opentelemetry/exporter-logs-otlp-http@0.303.0(@opentelemetry/api@1.10.0)':
++    dependencies:
++      '@opentelemetry/api': 1.10.0
++      '@opentelemetry/otlp-exporter-base': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/otlp-transformer': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/sdk-logs': 3.2.0(@opentelemetry/api@1.10.0)
++
++  '@opentelemetry/exporter-logs-otlp-proto@0.303.0(@opentelemetry/api@1.10.0)':
++    dependencies:
++      '@opentelemetry/api': 1.10.0
++      '@opentelemetry/otlp-exporter-base': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/otlp-transformer': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/sdk-logs': 3.2.0(@opentelemetry/api@1.10.0)
++
++  '@opentelemetry/exporter-metrics-otlp-grpc@0.303.0(@opentelemetry/api@1.10.0)':
++    dependencies:
++      '@opentelemetry/api': 1.10.0
++      '@opentelemetry/exporter-metrics-otlp-http': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/otlp-grpc-exporter-base': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/otlp-transformer': 0.303.0(@opentelemetry/api@1.10.0)
++
++  '@opentelemetry/exporter-metrics-otlp-http@0.303.0(@opentelemetry/api@1.10.0)':
++    dependencies:
++      '@opentelemetry/api': 1.10.0
++      '@opentelemetry/core': 3.2.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/otlp-exporter-base': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/otlp-transformer': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/sdk-metrics': 3.2.0(@opentelemetry/api@1.10.0)
++
++  '@opentelemetry/exporter-metrics-otlp-proto@0.303.0(@opentelemetry/api@1.10.0)':
++    dependencies:
++      '@opentelemetry/api': 1.10.0
++      '@opentelemetry/exporter-metrics-otlp-http': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/otlp-exporter-base': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/otlp-transformer': 0.303.0(@opentelemetry/api@1.10.0)
++
++  '@opentelemetry/exporter-prometheus@0.303.0(@opentelemetry/api@1.10.0)':
++    dependencies:
++      '@opentelemetry/api': 1.10.0
++      '@opentelemetry/core': 3.2.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/resources': 3.2.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/sdk-metrics': 3.2.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/semantic-conventions': 1.45.0
++
++  '@opentelemetry/exporter-trace-otlp-grpc@0.303.0(@opentelemetry/api@1.10.0)':
++    dependencies:
++      '@opentelemetry/api': 1.10.0
++      '@opentelemetry/otlp-exporter-base': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/otlp-grpc-exporter-base': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/otlp-transformer': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/sdk-trace': 3.2.0(@opentelemetry/api@1.10.0)
++
++  '@opentelemetry/exporter-trace-otlp-http@0.303.0(@opentelemetry/api@1.10.0)':
++    dependencies:
++      '@opentelemetry/api': 1.10.0
++      '@opentelemetry/otlp-exporter-base': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/otlp-transformer': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/sdk-trace': 3.2.0(@opentelemetry/api@1.10.0)
++
++  '@opentelemetry/exporter-trace-otlp-proto@0.303.0(@opentelemetry/api@1.10.0)':
++    dependencies:
++      '@opentelemetry/api': 1.10.0
++      '@opentelemetry/otlp-exporter-base': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/otlp-transformer': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/sdk-trace': 3.2.0(@opentelemetry/api@1.10.0)
++
++  '@opentelemetry/exporter-zipkin@3.2.0(@opentelemetry/api@1.10.0)':
++    dependencies:
++      '@opentelemetry/api': 1.10.0
++      '@opentelemetry/core': 3.2.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/sdk-trace': 3.2.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/semantic-conventions': 1.45.0
++
++  '@opentelemetry/instrumentation-grpc@0.303.0(@opentelemetry/api@1.10.0)':
++    dependencies:
++      '@opentelemetry/api': 1.10.0
++      '@opentelemetry/instrumentation': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/semantic-conventions': 1.45.0
++    transitivePeerDependencies:
++      - supports-color
++
++  '@opentelemetry/instrumentation-http@0.303.0(@opentelemetry/api@1.10.0)':
++    dependencies:
++      '@opentelemetry/api': 1.10.0
++      '@opentelemetry/api-config': 0.303.0
++      '@opentelemetry/core': 3.2.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/instrumentation': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/semantic-conventions': 1.45.0
++      forwarded-parse: 2.2.0
++    transitivePeerDependencies:
++      - supports-color
++
++  '@opentelemetry/instrumentation-ioredis@0.75.0(@opentelemetry/api@1.10.0)':
++    dependencies:
++      '@opentelemetry/api': 1.10.0
++      '@opentelemetry/instrumentation': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/redis-common': 0.39.0
++      '@opentelemetry/semantic-conventions': 1.45.0
++    transitivePeerDependencies:
++      - supports-color
++
++  '@opentelemetry/instrumentation-kafkajs@0.36.0(@opentelemetry/api@1.10.0)':
++    dependencies:
++      '@opentelemetry/api': 1.10.0
++      '@opentelemetry/instrumentation': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/semantic-conventions': 1.45.0
++    transitivePeerDependencies:
++      - supports-color
++
++  '@opentelemetry/instrumentation-pg@0.80.0(@opentelemetry/api@1.10.0)':
++    dependencies:
++      '@opentelemetry/api': 1.10.0
++      '@opentelemetry/api-config': 0.303.0
++      '@opentelemetry/core': 3.2.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/instrumentation': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/semantic-conventions': 1.45.0
++      '@opentelemetry/sql-common': 0.43.2(@opentelemetry/api@1.10.0)
++      '@types/pg': 8.15.6
++      '@types/pg-pool': 2.0.7
++    transitivePeerDependencies:
++      - supports-color
++
++  '@opentelemetry/instrumentation-undici@0.37.0(@opentelemetry/api@1.10.0)':
++    dependencies:
++      '@opentelemetry/api': 1.10.0
++      '@opentelemetry/api-config': 0.303.0
++      '@opentelemetry/core': 3.2.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/instrumentation': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/semantic-conventions': 1.45.0
++    transitivePeerDependencies:
++      - supports-color
++
++  '@opentelemetry/instrumentation@0.303.0(@opentelemetry/api@1.10.0)':
++    dependencies:
++      '@opentelemetry/api': 1.10.0
++      '@opentelemetry/api-config': 0.303.0
++      import-in-the-middle: 3.7.2
++      require-in-the-middle: 8.0.1
++    transitivePeerDependencies:
++      - supports-color
++
++  '@opentelemetry/otlp-exporter-base@0.303.0(@opentelemetry/api@1.10.0)':
++    dependencies:
++      '@opentelemetry/api': 1.10.0
++      '@opentelemetry/core': 3.2.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/otlp-transformer': 0.303.0(@opentelemetry/api@1.10.0)
++
++  '@opentelemetry/otlp-grpc-exporter-base@0.303.0(@opentelemetry/api@1.10.0)':
++    dependencies:
++      '@grpc/grpc-js': 1.14.7
++      '@opentelemetry/api': 1.10.0
++      '@opentelemetry/core': 3.2.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/otlp-exporter-base': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/otlp-transformer': 0.303.0(@opentelemetry/api@1.10.0)
++
++  '@opentelemetry/otlp-transformer@0.303.0(@opentelemetry/api@1.10.0)':
++    dependencies:
++      '@opentelemetry/api': 1.10.0
++      '@opentelemetry/core': 3.2.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/resources': 3.2.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/sdk-logs': 3.2.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/sdk-metrics': 3.2.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/sdk-trace': 3.2.0(@opentelemetry/api@1.10.0)
++
++  '@opentelemetry/propagator-b3@3.2.0(@opentelemetry/api@1.10.0)':
++    dependencies:
++      '@opentelemetry/api': 1.10.0
++      '@opentelemetry/core': 3.2.0(@opentelemetry/api@1.10.0)
++
++  '@opentelemetry/redis-common@0.39.0': {}
++
++  '@opentelemetry/resources@2.12.0(@opentelemetry/api@1.10.0)':
++    dependencies:
++      '@opentelemetry/api': 1.10.0
++      '@opentelemetry/core': 2.12.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/semantic-conventions': 1.45.0
++
++  '@opentelemetry/resources@3.2.0(@opentelemetry/api@1.10.0)':
++    dependencies:
++      '@opentelemetry/api': 1.10.0
++      '@opentelemetry/core': 3.2.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/semantic-conventions': 1.45.0
++
++  '@opentelemetry/sdk-config@0.303.0(@opentelemetry/api@1.10.0)':
++    dependencies:
++      '@opentelemetry/api': 1.10.0
++      '@opentelemetry/api-config': 0.303.0
++      '@opentelemetry/core': 3.2.0(@opentelemetry/api@1.10.0)
++      yaml: 2.9.1
++
++  '@opentelemetry/sdk-logs@3.2.0(@opentelemetry/api@1.10.0)':
++    dependencies:
++      '@opentelemetry/api': 1.10.0
++      '@opentelemetry/core': 3.2.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/resources': 3.2.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/semantic-conventions': 1.45.0
++
++  '@opentelemetry/sdk-metrics@3.2.0(@opentelemetry/api@1.10.0)':
++    dependencies:
++      '@opentelemetry/api': 1.10.0
++      '@opentelemetry/core': 3.2.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/resources': 3.2.0(@opentelemetry/api@1.10.0)
++
++  '@opentelemetry/sdk-node@0.303.0(@opentelemetry/api@1.10.0)':
++    dependencies:
++      '@opentelemetry/api': 1.10.0
++      '@opentelemetry/api-config': 0.303.0
++      '@opentelemetry/context-async-hooks': 3.2.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/core': 3.2.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/exporter-logs-otlp-grpc': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/exporter-logs-otlp-http': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/exporter-logs-otlp-proto': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/exporter-metrics-otlp-grpc': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/exporter-metrics-otlp-http': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/exporter-metrics-otlp-proto': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/exporter-prometheus': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/exporter-trace-otlp-grpc': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/exporter-trace-otlp-http': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/exporter-trace-otlp-proto': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/exporter-zipkin': 3.2.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/instrumentation': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/otlp-exporter-base': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/otlp-grpc-exporter-base': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/propagator-b3': 3.2.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/resources': 3.2.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/sdk-config': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/sdk-logs': 3.2.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/sdk-metrics': 3.2.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/sdk-trace': 3.2.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/semantic-conventions': 1.45.0
++    transitivePeerDependencies:
++      - supports-color
++
++  '@opentelemetry/sdk-trace-base@2.12.0(@opentelemetry/api@1.10.0)':
++    dependencies:
++      '@opentelemetry/api': 1.10.0
++      '@opentelemetry/core': 2.12.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/resources': 2.12.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/sdk-trace': 2.12.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/semantic-conventions': 1.45.0
++
++  '@opentelemetry/sdk-trace@2.12.0(@opentelemetry/api@1.10.0)':
++    dependencies:
++      '@opentelemetry/api': 1.10.0
++      '@opentelemetry/core': 2.12.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/resources': 2.12.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/semantic-conventions': 1.45.0
++
++  '@opentelemetry/sdk-trace@3.2.0(@opentelemetry/api@1.10.0)':
++    dependencies:
++      '@opentelemetry/api': 1.10.0
++      '@opentelemetry/core': 3.2.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/resources': 3.2.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/semantic-conventions': 1.45.0
++
++  '@opentelemetry/semantic-conventions@1.45.0': {}
++
++  '@opentelemetry/sql-common@0.43.2(@opentelemetry/api@1.10.0)':
++    dependencies:
++      '@opentelemetry/api': 1.10.0
++      '@opentelemetry/core': 3.2.0(@opentelemetry/api@1.10.0)
++
+   '@oxc-project/types@0.164.0': {}
+ 
+   '@parcel/watcher-android-arm64@2.6.0':
+@@ -4743,6 +5419,16 @@ snapshots:
+     dependencies:
+       undici-types: 7.24.6
+ 
++  '@types/pg-pool@2.0.7':
++    dependencies:
++      '@types/pg': 8.23.1
++
++  '@types/pg@8.15.6':
++    dependencies:
++      '@types/node': 24.19.5
++      pg-protocol: 1.16.1
++      pg-types: 2.2.0
++
+   '@types/pg@8.23.1':
+     dependencies:
+       '@types/node': 24.19.5
+@@ -4757,14 +5443,24 @@ snapshots:
+     dependencies:
+       csstype: 3.2.4
+ 
+-  '@vitest/mocker@5.1.2(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16))':
++  '@vercel/otel@2.3.0(@opentelemetry/api-logs@0.223.0)(@opentelemetry/api@1.10.0)(@opentelemetry/instrumentation@0.303.0(@opentelemetry/api@1.10.0))(@opentelemetry/resources@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace-base@2.12.0(@opentelemetry/api@1.10.0))':
++    dependencies:
++      '@opentelemetry/api': 1.10.0
++      '@opentelemetry/api-logs': 0.223.0
++      '@opentelemetry/instrumentation': 0.303.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/resources': 3.2.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/sdk-logs': 3.2.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/sdk-metrics': 3.2.0(@opentelemetry/api@1.10.0)
++      '@opentelemetry/sdk-trace-base': 2.12.0(@opentelemetry/api@1.10.0)
++
++  '@vitest/mocker@5.1.2(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1))':
+     dependencies:
+       '@jridgewell/trace-mapping': 0.3.31
+       '@vitest/spy': 5.1.2
+       estree-walker: 3.0.3
+       magic-string: 1.5.3
+     optionalDependencies:
+-      vite: 8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)
++      vite: 8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1)
+ 
+   '@vitest/spy@5.1.2': {}
+ 
+@@ -4885,15 +5581,15 @@ snapshots:
+ 
+   baseline-browser-mapping@2.11.46: {}
+ 
+-  better-auth@1.7.32(@types/react@19.3.4)(drizzle-orm@0.45.4(@types/pg@8.23.1)(kysely@0.29.10)(pg@8.23.1))(next@16.5.3(@types/node@24.19.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(pg@8.23.1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vitest@5.1.2(@types/node@24.19.5)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16))):
++  better-auth@1.7.32(@opentelemetry/api@1.10.0)(@types/react@19.3.4)(drizzle-orm@0.45.4(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(kysely@0.29.10)(pg@8.23.1))(next@16.5.3(@opentelemetry/api@1.10.0)(@types/node@24.19.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(pg@8.23.1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vitest@5.1.2(@opentelemetry/api@1.10.0)(@types/node@24.19.5)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1))):
+     dependencies:
+-      '@better-auth/core': 1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5)
+-      '@better-auth/drizzle-adapter': 1.7.32(@better-auth/core@1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5))(@better-auth/utils@0.5.3)(drizzle-orm@0.45.4(@types/pg@8.23.1)(kysely@0.29.10)(pg@8.23.1))
+-      '@better-auth/kysely-adapter': 1.7.32(@better-auth/core@1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5))(@better-auth/utils@0.5.3)(kysely@0.29.10)
+-      '@better-auth/memory-adapter': 1.7.32(@better-auth/core@1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5))(@better-auth/utils@0.5.3)
+-      '@better-auth/mongo-adapter': 1.7.32(@better-auth/core@1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5))(@better-auth/utils@0.5.3)
+-      '@better-auth/prisma-adapter': 1.7.32(@better-auth/core@1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5))(@better-auth/utils@0.5.3)
+-      '@better-auth/telemetry': 1.7.32(@better-auth/core@1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5))(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)
++      '@better-auth/core': 1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5)
++      '@better-auth/drizzle-adapter': 1.7.32(@better-auth/core@1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5))(@better-auth/utils@0.5.3)(drizzle-orm@0.45.4(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(kysely@0.29.10)(pg@8.23.1))
++      '@better-auth/kysely-adapter': 1.7.32(@better-auth/core@1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5))(@better-auth/utils@0.5.3)(kysely@0.29.10)
++      '@better-auth/memory-adapter': 1.7.32(@better-auth/core@1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5))(@better-auth/utils@0.5.3)
++      '@better-auth/mongo-adapter': 1.7.32(@better-auth/core@1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5))(@better-auth/utils@0.5.3)
++      '@better-auth/prisma-adapter': 1.7.32(@better-auth/core@1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5))(@better-auth/utils@0.5.3)
++      '@better-auth/telemetry': 1.7.32(@better-auth/core@1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5))(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)
+       '@better-auth/utils': 0.5.3
+       '@better-fetch/fetch': 1.3.3
+       '@noble/ciphers': 2.5.0
+@@ -4906,12 +5602,12 @@ snapshots:
+       zod: 4.6.7
+     optionalDependencies:
+       '@types/react': 19.3.4
+-      drizzle-orm: 0.45.4(@types/pg@8.23.1)(kysely@0.29.10)(pg@8.23.1)
+-      next: 16.5.3(@types/node@24.19.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
++      drizzle-orm: 0.45.4(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(kysely@0.29.10)(pg@8.23.1)
++      next: 16.5.3(@opentelemetry/api@1.10.0)(@types/node@24.19.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+       pg: 8.23.1
+       react: 19.3.1
+       react-dom: 19.3.1(react@19.3.1)
+-      vitest: 5.1.2(@types/node@24.19.5)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16))
++      vitest: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@24.19.5)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1))
+     transitivePeerDependencies:
+       - '@opentelemetry/api'
+ 
+@@ -4942,6 +5638,8 @@ snapshots:
+ 
+   chrome-trace-event@1.0.4: {}
+ 
++  cjs-module-lexer@2.3.0: {}
++
+   class-variance-authority@0.7.1:
+     dependencies:
+       clsx: 2.1.1
+@@ -4982,8 +5680,9 @@ snapshots:
+ 
+   detect-libc@2.1.2: {}
+ 
+-  drizzle-orm@0.45.4(@types/pg@8.23.1)(kysely@0.29.10)(pg@8.23.1):
++  drizzle-orm@0.45.4(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(kysely@0.29.10)(pg@8.23.1):
+     optionalDependencies:
++      '@opentelemetry/api': 1.10.0
+       '@types/pg': 8.23.1
+       kysely: 0.29.10
+       pg: 8.23.1
+@@ -4999,6 +5698,8 @@ snapshots:
+ 
+   es-module-lexer@2.3.2: {}
+ 
++  es-module-lexer@3.0.6: {}
++
+   esbuild@0.28.2:
+     optionalDependencies:
+       '@esbuild/aix-ppc64': 0.28.2
+@@ -5110,6 +5811,8 @@ snapshots:
+       fast-querystring: 1.1.2
+       safe-regex2: 5.1.2
+ 
++  forwarded-parse@2.2.0: {}
++
+   fs-monkey@1.1.0: {}
+ 
+   fsevents@2.3.3:
+@@ -5135,6 +5838,14 @@ snapshots:
+ 
+   ieee754@1.2.1: {}
+ 
++  import-in-the-middle@3.7.2:
++    dependencies:
++      cjs-module-lexer: 2.3.0
++      es-module-lexer: 3.0.6
++      module-details-from-path: 1.0.4
++
++  imurmurhash@0.1.4: {}
++
+   intl-messageformat@12.2.2:
+     dependencies:
+       '@formatjs/fast-memoize': 3.1.8
+@@ -5176,6 +5887,8 @@ snapshots:
+ 
+   js-tokens@4.0.0: {}
+ 
++  json-logic-engine@5.0.7: {}
++
+   json-schema-ref-resolver@3.0.1:
+     dependencies:
+       dequal: 2.0.3
+@@ -5252,6 +5965,8 @@ snapshots:
+     dependencies:
+       js-tokens: 4.0.0
+ 
++  lru-cache@11.6.8: {}
++
+   magic-string@1.5.3:
+     dependencies:
+       '@jridgewell/sourcemap-codec': 1.6.0
+@@ -5287,6 +6002,8 @@ snapshots:
+       '@swc/core': 1.16.32(@swc/helpers@0.5.24)
+       esbuild: 0.28.2
+ 
++  module-details-from-path@1.0.4: {}
++
+   ms@2.1.3: {}
+ 
+   ms@3.0.0-canary.202508261828: {}
+@@ -5302,7 +6019,7 @@ snapshots:
+     dependencies:
+       content-type: 2.1.0
+ 
+-  next-intl@4.17.5(@swc/helpers@0.5.24)(@types/react@19.3.4)(next@16.5.3(@types/node@24.19.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1):
++  next-intl@4.17.5(@swc/helpers@0.5.24)(@types/react@19.3.4)(next@16.5.3(@opentelemetry/api@1.10.0)(@types/node@24.19.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1):
+     dependencies:
+       '@eloqnt/extractor': 0.1.2(@swc/helpers@0.5.24)
+       '@eloqnt/icu-minify': 4.16.1
+@@ -5312,7 +6029,7 @@ snapshots:
+       '@parcel/watcher': 2.6.0
+       '@swc/core': 1.16.32(@swc/helpers@0.5.24)
+       negotiator: 1.1.0
+-      next: 16.5.3(@types/node@24.19.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
++      next: 16.5.3(@opentelemetry/api@1.10.0)(@types/node@24.19.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+       react: 19.3.1
+       use-intl: 4.16.2(@types/react@19.3.4)(react@19.3.1)
+     optionalDependencies:
+@@ -5320,7 +6037,7 @@ snapshots:
+     transitivePeerDependencies:
+       - '@swc/helpers'
+ 
+-  next@16.5.3(@types/node@24.19.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1):
++  next@16.5.3(@opentelemetry/api@1.10.0)(@types/node@24.19.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1):
+     dependencies:
+       '@next/env': 16.5.3
+       '@next/safe-image-optimization': 0.0.5
+@@ -5340,6 +6057,7 @@ snapshots:
+       '@next/swc-linux-x64-musl': 16.5.3
+       '@next/swc-win32-arm64-msvc': 16.5.3
+       '@next/swc-win32-x64-msvc': 16.5.3
++      '@opentelemetry/api': 1.10.0
+       sharp: 0.35.6(@types/node@24.19.5)
+     transitivePeerDependencies:
+       - '@babel/core'
+@@ -5353,12 +6071,12 @@ snapshots:
+ 
+   node-releases@2.0.71: {}
+ 
+-  nuqs@2.10.3(next@16.5.3(@types/node@24.19.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1):
++  nuqs@2.10.3(next@16.5.3(@opentelemetry/api@1.10.0)(@types/node@24.19.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1):
+     dependencies:
+       '@standard-schema/spec': 1.1.0
+       react: 19.3.1
+     optionalDependencies:
+-      next: 16.5.3(@types/node@24.19.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
++      next: 16.5.3(@opentelemetry/api@1.10.0)(@types/node@24.19.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+ 
+   object-assign@4.1.1: {}
+ 
+@@ -5498,6 +6216,13 @@ snapshots:
+ 
+   require-from-string@2.0.2: {}
+ 
++  require-in-the-middle@8.0.1:
++    dependencies:
++      debug: 4.4.3
++      module-details-from-path: 1.0.4
++    transitivePeerDependencies:
++      - supports-color
++
+   ret@0.5.1: {}
+ 
+   reusify@1.1.0: {}
+@@ -5740,7 +6465,7 @@ snapshots:
+ 
+   uuid@11.1.1: {}
+ 
+-  vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16):
++  vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1):
+     dependencies:
+       lightningcss: 1.33.0
+       picomatch: 4.0.7
+@@ -5755,11 +6480,12 @@ snapshots:
+       napi-windows-process-start-time: 0.1.0
+       terser: 5.51.4
+       tsx: 4.23.16
++      yaml: 2.9.1
+ 
+-  vitest@5.1.2(@types/node@24.19.5)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)):
++  vitest@5.1.2(@opentelemetry/api@1.10.0)(@types/node@24.19.5)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1)):
+     dependencies:
+       '@types/chai': 5.2.3
+-      '@vitest/mocker': 5.1.2(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16))
++      '@vitest/mocker': 5.1.2(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1))
+       chai: 6.3.0
+       es-module-lexer: 2.3.2
+       expect-type: 1.4.0
+@@ -5770,9 +6496,10 @@ snapshots:
+       tinybench: 6.2.6
+       tinyexec: 1.6.0
+       tinyglobby: 0.2.17
+-      vite: 8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)
++      vite: 8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1)
+       why-is-node-running: 3.2.1
+     optionalDependencies:
++      '@opentelemetry/api': 1.10.0
+       '@types/node': 24.19.5
+     transitivePeerDependencies:
+       - msw
+@@ -5831,6 +6558,8 @@ snapshots:
+ 
+   y18n@5.0.8: {}
+ 
++  yaml@2.9.1: {}
++
+   yargs-parser@21.1.1: {}
+ 
+   yargs@17.7.3:
+diff --git a/services/analytics/package.json b/services/analytics/package.json
+index b64039d..0b29572 100644
+--- a/services/analytics/package.json
++++ b/services/analytics/package.json
+@@ -1 +1 @@
+-{"name":"@shop/analytics","private":true,"type":"module","scripts":{"dev":"tsx watch --env-file-if-exists=../../.env src/main.ts","start":"tsx src/main.ts"},"dependencies":{"@shop/platform":"workspace:*","@shop/contracts":"workspace:*"}}
++{"name":"@shop/analytics","private":true,"type":"module","scripts":{"dev":"tsx watch --env-file-if-exists=../../.env --import ../../packages/platform/src/telemetry.ts src/main.ts","start":"tsx --import ../../packages/platform/src/telemetry.ts src/main.ts"},"dependencies":{"@shop/platform":"workspace:*","@shop/contracts":"workspace:*"}}
+diff --git a/services/cart/package.json b/services/cart/package.json
+index f58e4d8..73972bf 100644
+--- a/services/cart/package.json
++++ b/services/cart/package.json
+@@ -1 +1 @@
+-{"name":"@shop/cart","private":true,"type":"module","scripts":{"dev":"tsx watch --env-file-if-exists=../../.env src/main.ts","start":"tsx src/main.ts"},"dependencies":{"@shop/platform":"workspace:*","@shop/contracts":"workspace:*"}}
++{"name":"@shop/cart","private":true,"type":"module","scripts":{"dev":"tsx watch --env-file-if-exists=../../.env --import ../../packages/platform/src/telemetry.ts src/main.ts","start":"tsx --import ../../packages/platform/src/telemetry.ts src/main.ts"},"dependencies":{"@shop/platform":"workspace:*","@shop/contracts":"workspace:*"}}
+diff --git a/services/catalog/package.json b/services/catalog/package.json
+index 1f5250c..3ba1664 100644
+--- a/services/catalog/package.json
++++ b/services/catalog/package.json
+@@ -1 +1 @@
+-{"name":"@shop/catalog","private":true,"type":"module","scripts":{"dev":"tsx watch --env-file-if-exists=../../.env src/main.ts","start":"tsx src/main.ts"},"dependencies":{"@shop/platform":"workspace:*","@shop/contracts":"workspace:*"}}
++{"name":"@shop/catalog","private":true,"type":"module","scripts":{"dev":"tsx watch --env-file-if-exists=../../.env --import ../../packages/platform/src/telemetry.ts src/main.ts","start":"tsx --import ../../packages/platform/src/telemetry.ts src/main.ts"},"dependencies":{"@shop/platform":"workspace:*","@shop/contracts":"workspace:*"}}
+diff --git a/services/gateway/package.json b/services/gateway/package.json
+index bff05f6..2f19e50 100644
+--- a/services/gateway/package.json
++++ b/services/gateway/package.json
+@@ -1 +1 @@
+-{"name":"@shop/gateway","private":true,"type":"module","scripts":{"dev":"tsx watch --env-file-if-exists=../../.env src/main.ts","start":"tsx src/main.ts"},"dependencies":{"@shop/platform":"workspace:*","@shop/contracts":"workspace:*"}}
++{"name":"@shop/gateway","private":true,"type":"module","scripts":{"dev":"tsx watch --env-file-if-exists=../../.env --import ../../packages/platform/src/telemetry.ts src/main.ts","start":"tsx --import ../../packages/platform/src/telemetry.ts src/main.ts"},"dependencies":{"@shop/platform":"workspace:*","@shop/contracts":"workspace:*"}}
+diff --git a/services/gateway/src/application/flags.ts b/services/gateway/src/application/flags.ts
+new file mode 100644
+index 0000000..f42cdbb
+--- /dev/null
++++ b/services/gateway/src/application/flags.ts
+@@ -0,0 +1,2 @@
++/** Porta: responde se uma funcionalidade está ligada (opcionalmente para um usuário). */
++export type Flags = (flag: string, fallback: boolean, userId?: string) => Promise<boolean>;
+diff --git a/services/gateway/src/main.ts b/services/gateway/src/main.ts
+index 14c2ab8..e8ed242 100644
+--- a/services/gateway/src/main.ts
++++ b/services/gateway/src/main.ts
+@@ -1,6 +1,7 @@
+ import { Module } from "@nestjs/common";
+ import rateLimit from "@fastify/rate-limit";
+ import { env, serve } from "@shop/platform";
++import { featureFlags } from "@shop/platform/flags";
+ import { identitySession } from "./infrastructure/identity-session.ts";
+ import { registerRoutes } from "./presentation/routes.ts";
+ 
+@@ -18,11 +19,13 @@ const authenticate = identitySession(services.identity, internalToken);
+ @Module({})
+ class App {}
+ 
++const flags = featureFlags();
++
+ await serve(App, Number(process.env.PORT ?? 4000), {
+   setup: async (f) => f.register(async (s) => {
+     await s.register(rateLimit, { max: 120, timeWindow: "1 minute" });
+     s.removeAllContentTypeParsers();
+     s.addContentTypeParser("*", { parseAs: "buffer" }, (_r, body, done) => done(null, body));
+-    registerRoutes(s, { services, authenticate, admins, internalToken });
++    registerRoutes(s, { services, authenticate, admins, internalToken, flags });
+   }),
+ });
+diff --git a/services/gateway/src/presentation/routes.ts b/services/gateway/src/presentation/routes.ts
+index b1f5eb6..c9caa1d 100644
+--- a/services/gateway/src/presentation/routes.ts
++++ b/services/gateway/src/presentation/routes.ts
+@@ -1,12 +1,15 @@
+ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+ import { authorize, type Access, type Authenticate } from "../application/authorize.ts";
++import type { Flags } from "../application/flags.ts";
+ 
+ export type Services = Record<"identity" | "catalog" | "cart" | "order" | "payment" | "shipping" | "search" | "inventory" | "recommendation" | "analytics", string>;
+-export type GatewayDeps = { services: Services; authenticate: Authenticate; admins: Set<string>; internalToken: string };
++export type GatewayDeps = { services: Services; authenticate: Authenticate; admins: Set<string>; internalToken: string; flags: Flags };
++/** Rota que pode ser desligada por flag; `off` é a resposta enquanto estiver desligada. */
++type Gate = { flag: string; status: number; body: unknown };
+ 
+ export function registerRoutes(s: FastifyInstance, deps: GatewayDeps) {
+   const { identity, catalog, cart, order, payment, shipping, search, inventory, recommendation, analytics } = deps.services;
+-  const proxy = (base: string, auth: Access) =>async (req: FastifyRequest, reply: FastifyReply) => {
++  const proxy = (base: string, auth: Access, gate?: Gate) => async (req: FastifyRequest, reply: FastifyReply) => {
+       // só repassa cabeçalhos conhecidos: o cliente não consegue forjar x-user-id
+       const headers: Record<string, string> = { "x-internal-token": deps.internalToken, "x-client-ip": req.ip };
+       for (const h of ["content-type", "authorization", "idempotency-key", "stripe-signature", "x-signature", "x-request-id", "origin"]) {
+@@ -15,6 +18,7 @@ export function registerRoutes(s: FastifyInstance, deps: GatewayDeps) {
+       }
+       const access = await authorize(deps.authenticate, deps.admins, auth, req.headers.authorization);
+       if (!access.ok) return reply.status(access.status).send({ message: access.message });
++      if (gate && !(await deps.flags(gate.flag, true, access.user?.id))) return reply.status(gate.status).send(gate.body);
+       if (access.user) {
+         headers["x-user-id"] = access.user.id;
+         headers["x-user-email"] = access.user.email;
+@@ -36,14 +40,14 @@ export function registerRoutes(s: FastifyInstance, deps: GatewayDeps) {
+   s.post("/api/auth/sign-up/email", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, proxy(identity, false));
+   s.get("/v1/products", proxy(catalog, false));
+   s.get("/v1/products/:slug", proxy(catalog, false));
+-  s.get("/v1/products/:id/recommendations", proxy(recommendation, false));
++  s.get("/v1/products/:id/recommendations", proxy(recommendation, false, { flag: "recommendations", status: 200, body: [] }));
+   s.get("/v1/admin/analytics", proxy(analytics, "admin"));
+   s.get("/v1/cart", proxy(cart, true));
+   s.put("/v1/cart/items", proxy(cart, true));
+-  s.post("/v1/orders", proxy(order, true));
++  s.post("/v1/orders", proxy(order, true, { flag: "checkout", status: 503, body: { message: "compras temporariamente desativadas, tente mais tarde" } }));
+   s.get("/v1/orders/:id", proxy(order, true));
+   s.post("/v1/shipping/quote", { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, proxy(shipping, false));
+-  s.get("/v1/search", proxy(search, false));
++  s.get("/v1/search", proxy(search, false, { flag: "search", status: 503, body: { message: "busca desativada" } }));
+   s.get("/v1/admin/products", proxy(catalog, "admin"));
+   s.post("/v1/admin/products", proxy(catalog, "admin"));
+   s.put("/v1/admin/products/:id", proxy(catalog, "admin"));
+diff --git a/services/identity/package.json b/services/identity/package.json
+index d6cee09..d5ca093 100644
+--- a/services/identity/package.json
++++ b/services/identity/package.json
+@@ -1 +1 @@
+-{"name":"@shop/identity","private":true,"type":"module","scripts":{"dev":"tsx watch --env-file-if-exists=../../.env src/main.ts","start":"tsx src/main.ts"},"dependencies":{"@shop/platform":"workspace:*","@shop/contracts":"workspace:*"}}
++{"name":"@shop/identity","private":true,"type":"module","scripts":{"dev":"tsx watch --env-file-if-exists=../../.env --import ../../packages/platform/src/telemetry.ts src/main.ts","start":"tsx --import ../../packages/platform/src/telemetry.ts src/main.ts"},"dependencies":{"@shop/platform":"workspace:*","@shop/contracts":"workspace:*"}}
+diff --git a/services/inventory/package.json b/services/inventory/package.json
+index 47b2b0d..a59f92b 100644
+--- a/services/inventory/package.json
++++ b/services/inventory/package.json
+@@ -1 +1 @@
+-{"name":"@shop/inventory","private":true,"type":"module","scripts":{"dev":"tsx watch --env-file-if-exists=../../.env src/main.ts","start":"tsx src/main.ts"},"dependencies":{"@shop/platform":"workspace:*","@shop/contracts":"workspace:*"}}
++{"name":"@shop/inventory","private":true,"type":"module","scripts":{"dev":"tsx watch --env-file-if-exists=../../.env --import ../../packages/platform/src/telemetry.ts src/main.ts","start":"tsx --import ../../packages/platform/src/telemetry.ts src/main.ts"},"dependencies":{"@shop/platform":"workspace:*","@shop/contracts":"workspace:*"}}
+diff --git a/services/notification/package.json b/services/notification/package.json
+index 3b062ef..224bc67 100644
+--- a/services/notification/package.json
++++ b/services/notification/package.json
+@@ -1 +1 @@
+-{"name":"@shop/notification","private":true,"type":"module","scripts":{"dev":"tsx watch --env-file-if-exists=../../.env src/main.ts","start":"tsx src/main.ts"},"dependencies":{"@shop/platform":"workspace:*","@shop/contracts":"workspace:*"}}
++{"name":"@shop/notification","private":true,"type":"module","scripts":{"dev":"tsx watch --env-file-if-exists=../../.env --import ../../packages/platform/src/telemetry.ts src/main.ts","start":"tsx --import ../../packages/platform/src/telemetry.ts src/main.ts"},"dependencies":{"@shop/platform":"workspace:*","@shop/contracts":"workspace:*"}}
+diff --git a/services/order/package.json b/services/order/package.json
+index d04fac1..860046f 100644
+--- a/services/order/package.json
++++ b/services/order/package.json
+@@ -1 +1 @@
+-{"name":"@shop/order","private":true,"type":"module","scripts":{"dev":"tsx watch --env-file-if-exists=../../.env src/main.ts","start":"tsx src/main.ts"},"dependencies":{"@shop/platform":"workspace:*","@shop/contracts":"workspace:*"}}
++{"name":"@shop/order","private":true,"type":"module","scripts":{"dev":"tsx watch --env-file-if-exists=../../.env --import ../../packages/platform/src/telemetry.ts src/main.ts","start":"tsx --import ../../packages/platform/src/telemetry.ts src/main.ts"},"dependencies":{"@shop/platform":"workspace:*","@shop/contracts":"workspace:*"}}
+diff --git a/services/payment/package.json b/services/payment/package.json
+index 991e609..ed1e57e 100644
+--- a/services/payment/package.json
++++ b/services/payment/package.json
+@@ -1 +1 @@
+-{"name":"@shop/payment","private":true,"type":"module","scripts":{"dev":"tsx watch --env-file-if-exists=../../.env src/main.ts","start":"tsx src/main.ts"},"dependencies":{"@shop/platform":"workspace:*","@shop/contracts":"workspace:*"}}
++{"name":"@shop/payment","private":true,"type":"module","scripts":{"dev":"tsx watch --env-file-if-exists=../../.env --import ../../packages/platform/src/telemetry.ts src/main.ts","start":"tsx --import ../../packages/platform/src/telemetry.ts src/main.ts"},"dependencies":{"@shop/platform":"workspace:*","@shop/contracts":"workspace:*"}}
+diff --git a/services/recommendation/package.json b/services/recommendation/package.json
+index acf38f9..6cc248e 100644
+--- a/services/recommendation/package.json
++++ b/services/recommendation/package.json
+@@ -1 +1 @@
+-{"name":"@shop/recommendation","private":true,"type":"module","scripts":{"dev":"tsx watch --env-file-if-exists=../../.env src/main.ts","start":"tsx src/main.ts"},"dependencies":{"@shop/platform":"workspace:*","@shop/contracts":"workspace:*"}}
++{"name":"@shop/recommendation","private":true,"type":"module","scripts":{"dev":"tsx watch --env-file-if-exists=../../.env --import ../../packages/platform/src/telemetry.ts src/main.ts","start":"tsx --import ../../packages/platform/src/telemetry.ts src/main.ts"},"dependencies":{"@shop/platform":"workspace:*","@shop/contracts":"workspace:*"}}
+diff --git a/services/search/package.json b/services/search/package.json
+index 2f55256..8242d6d 100644
+--- a/services/search/package.json
++++ b/services/search/package.json
+@@ -1 +1 @@
+-{"name":"@shop/search","private":true,"type":"module","scripts":{"dev":"tsx watch --env-file-if-exists=../../.env src/main.ts","start":"tsx src/main.ts"},"dependencies":{"@shop/platform":"workspace:*","@shop/contracts":"workspace:*"}}
++{"name":"@shop/search","private":true,"type":"module","scripts":{"dev":"tsx watch --env-file-if-exists=../../.env --import ../../packages/platform/src/telemetry.ts src/main.ts","start":"tsx --import ../../packages/platform/src/telemetry.ts src/main.ts"},"dependencies":{"@shop/platform":"workspace:*","@shop/contracts":"workspace:*"}}
+diff --git a/services/shipping/package.json b/services/shipping/package.json
+index 4ed4238..3809494 100644
+--- a/services/shipping/package.json
++++ b/services/shipping/package.json
+@@ -1 +1 @@
+-{"name":"@shop/shipping","private":true,"type":"module","scripts":{"dev":"tsx watch --env-file-if-exists=../../.env src/main.ts","start":"tsx src/main.ts"},"dependencies":{"@shop/platform":"workspace:*","@shop/contracts":"workspace:*"}}
++{"name":"@shop/shipping","private":true,"type":"module","scripts":{"dev":"tsx watch --env-file-if-exists=../../.env --import ../../packages/platform/src/telemetry.ts src/main.ts","start":"tsx --import ../../packages/platform/src/telemetry.ts src/main.ts"},"dependencies":{"@shop/platform":"workspace:*","@shop/contracts":"workspace:*"}}
+diff --git a/tests/flags.test.ts b/tests/flags.test.ts
+new file mode 100644
+index 0000000..10fa19f
+--- /dev/null
++++ b/tests/flags.test.ts
+@@ -0,0 +1,38 @@
++import fastify from "fastify";
++import { afterAll, beforeAll, describe, expect, it } from "vitest";
++import { registerRoutes, type Services } from "../services/gateway/src/presentation/routes.ts";
++
++describe("feature flags no gateway", () => {
++  const off = new Set<string>();
++  const seen: [string, string | undefined][] = [];
++  const app = fastify();
++  // porta 1: se a flag deixar passar, o proxy responde 502
++  const services = new Proxy({} as Services, { get: () => "http://127.0.0.1:1" });
++
++  beforeAll(async () => {
++    registerRoutes(app, {
++      services, internalToken: "t", admins: new Set(),
++      authenticate: async () => ({ id: "u1", email: "u1@exemplo.com" }),
++      flags: async (flag, _fallback, userId) => { seen.push([flag, userId]); return !off.has(flag); },
++    });
++    await app.ready();
++  });
++  afterAll(() => app.close());
++
++  it("ligada: a chamada segue para o serviço", async () => {
++    expect((await app.inject({ method: "POST", url: "/v1/orders" })).statusCode).toBe(502);
++    expect(seen).toContainEqual(["checkout", "u1"]);
++  });
++
++  it("desligada: responde sem chamar o serviço", async () => {
++    off.add("checkout").add("search").add("recommendations");
++    expect((await app.inject({ method: "POST", url: "/v1/orders" })).statusCode).toBe(503);
++    expect((await app.inject("/v1/search?q=a")).statusCode).toBe(503);
++    const related = await app.inject("/v1/products/1/recommendations");
++    expect([related.statusCode, related.json()]).toEqual([200, []]);
++  });
++
++  it("o webhook de pagamento nunca é bloqueado por flag", async () => {
++    expect((await app.inject({ method: "POST", url: "/v1/webhooks/stripe" })).statusCode).toBe(502);
++  });
++});

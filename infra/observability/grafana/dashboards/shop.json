@@ -205,6 +205,28 @@
      "expr": "{service_name=~\"$service\"}"
     }
    ]
+  },
+  {
+   "id": 8,
+   "title": "Feature flags avaliadas por segundo",
+   "type": "timeseries",
+   "gridPos": {
+    "x": 0,
+    "y": 24,
+    "w": 24,
+    "h": 7
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (flag, value) (rate(shop_flags_evaluations_total[$__rate_interval]))",
+     "legendFormat": "{{flag}}={{value}}"
+    }
+   ]
   }
  ]
 }

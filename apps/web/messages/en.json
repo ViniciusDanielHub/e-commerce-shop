@@ -26,7 +26,8 @@
     "shippingOptions": "Delivery",
     "days": "{days} business days",
     "unavailable": "Product unavailable",
-    "remove": "Remove"
+    "remove": "Remove",
+    "checkoutOff": "Checkout is temporarily disabled. Please try again later."
   },
   "payment": {
     "checkCard": "Check your card details",

@@ -1,0 +1,4 @@
+apiVersion: v2
+name: shop-apps
+description: AppProject e Applications da loja (instalado pela Application raiz criada no Terraform)
+version: 0.1.0

@@ -1,0 +1,3 @@
+# Sobrescritos pelo Terraform (variáveis repo_url e revision).
+repoURL: https://github.com/SEU-USUARIO/SEU-REPO.git
+revision: main

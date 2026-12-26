@@ -3,4 +3,4 @@ providers:
   - name: shop
     folder: Loja
     type: file
-    options: { path: /var/lib/grafana/dashboards }
+    options: { path: /etc/grafana/dashboards }

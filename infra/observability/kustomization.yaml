@@ -1,0 +1,23 @@
+# Stack no Kubernetes com as MESMAS configs do docker compose (por isso o kustomization fica aqui).
+# Requer o Secret grafana-admin (chave `password`), criado pelo Terraform ou pelo k8s-local.sh.
+# Sem rota pública: acesse o Grafana com `kubectl -n observability port-forward svc/grafana 3002:3000`.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: observability
+resources: [namespace.yaml, stack.yaml]
+# o sufixo com hash faz o pod reiniciar quando a config muda
+configMapGenerator:
+  - name: otel-collector-config
+    files: [otel-collector.yaml]
+  - name: prometheus-config
+    files: [prometheus.yaml, alerts.yaml]
+  - name: loki-config
+    files: [loki.yaml]
+  - name: tempo-config
+    files: [tempo.yaml]
+  - name: grafana-datasources
+    files: [grafana/datasources/datasources.yaml]
+  - name: grafana-providers
+    files: [shop.yaml=grafana/dashboards.yaml]
+  - name: grafana-dashboards
+    files: [grafana/dashboards/shop.json]

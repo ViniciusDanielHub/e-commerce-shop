@@ -17,6 +17,8 @@ export default function Cart() {
   const { cep, setCep, service, setService, keyFor, done } = useCheckout();
   const qc = useQueryClient();
   const config = useQuery({ queryKey: ["payment-config"], queryFn: () => api<Config>("/payments/config") });
+  // flag "checkout": o gateway também recusa o pedido; aqui só evitamos mostrar o formulário
+  const features = useQuery({ queryKey: ["features"], queryFn: () => api<{ checkout: boolean }>("/features"), refetchInterval: 30_000 });
   const cart = useQuery({ queryKey: ["cart"], queryFn: () => api<CartItem[]>("/cart") });
   const products = useQuery({ queryKey: ["products"], queryFn: () => api<Product[]>("/products") });
   const byId = new Map(products.data?.flatMap((p) => p.variants.map((v) => [v.id, { ...v, product: p.name }] as const)));
@@ -75,7 +77,7 @@ export default function Cart() {
           ))}
         </fieldset>
       )}
-      {option && config.data && products.data ? (
+      {features.data?.checkout === false ? <p role="status">{t("checkoutOff")}</p> : option && config.data && products.data ? (
         <>
           <p className="font-semibold">{t("total", { price: money(itemsCents + option.priceCents) })}</p>
           <PaymentForm config={config.data} amountCents={itemsCents + option.priceCents}

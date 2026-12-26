@@ -1,0 +1,1689 @@
+diff --git a/.dockerignore b/.dockerignore
+index 41441ad..6119e96 100644
+--- a/.dockerignore
++++ b/.dockerignore
+@@ -4,3 +4,4 @@ node_modules
+ .turbo
+ .env
+ .git
++infra/terraform
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index ccb008c..6fec365 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -25,3 +25,19 @@ jobs:
+       - run: pnpm typecheck
+       - run: pnpm test
+       - run: pnpm build
++  infra:
++    runs-on: ubuntu-latest
++    steps:
++      - uses: actions/checkout@v4
++      - uses: hashicorp/setup-terraform@v3
++      - run: terraform fmt -check -recursive infra/terraform
++      - run: |
++          for root in cloudflare cluster; do
++            terraform -chdir=infra/terraform/$root init -backend=false
++            terraform -chdir=infra/terraform/$root validate
++          done
++      - run: |
++          for dir in infra/k8s/overlays/local infra/k8s/overlays/production infra/k8s/cloudflared infra/observability; do
++            kubectl kustomize $dir > /dev/null
++          done
++      - run: docker run --rm -v "$PWD/infra/observability:/etc/prometheus:ro" --entrypoint promtool prom/prometheus:v3.16.0 check config /etc/prometheus/prometheus.yaml
+diff --git a/.github/workflows/release.yml b/.github/workflows/release.yml
+new file mode 100644
+index 0000000..cbd970e
+--- /dev/null
++++ b/.github/workflows/release.yml
+@@ -0,0 +1,51 @@
++# Tag v1.2.3: publica as imagens no GHCR e atualiza a versão no overlay de produção.
++# O Argo CD vê o commit e aplica. Se a branch for protegida, libere o bot ou troque por um pull request.
++name: release
++on:
++  push:
++    tags: ["v*"]
++permissions:
++  contents: write
++  packages: write
++concurrency: release
++jobs:
++  images:
++    runs-on: ubuntu-latest
++    strategy:
++      matrix:
++        name: [gateway, identity, catalog, cart, order, inventory, payment, shipping, notification, search, recommendation, analytics, web, admin]
++    steps:
++      - uses: actions/checkout@v4
++      - uses: docker/setup-buildx-action@v3
++      - uses: docker/login-action@v3
++        with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}" }
++      - name: Build e push
++        env:
++          NAME: ${{ matrix.name }}
++          VERSION: ${{ github.ref_name }}
++        run: |
++          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/shop-$NAME:${VERSION#v}"
++          case $NAME in
++            web|admin) args="-f infra/Dockerfile.next --build-arg APP=$NAME" ;;
++            *) args="-f infra/Dockerfile --build-arg SERVICE=$NAME" ;;
++          esac
++          docker buildx build $args -t "$image" --push .
++  deploy:
++    needs: images
++    runs-on: ubuntu-latest
++    steps:
++      - uses: actions/checkout@v4
++        with: { ref: "${{ github.event.repository.default_branch }}" }
++      - name: Atualiza as imagens do overlay de produção
++        env:
++          VERSION: ${{ github.ref_name }}
++        run: |
++          curl -sfL https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv5.7.1/kustomize_v5.7.1_linux_amd64.tar.gz | tar xz -C /tmp
++          cd infra/k8s/overlays/production
++          for n in gateway identity catalog cart order inventory payment shipping notification search recommendation analytics web admin; do
++            /tmp/kustomize edit set image "shop/$n=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/shop-$n:${VERSION#v}"
++          done
++          git config user.name "github-actions[bot]"
++          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
++          git diff --quiet || git commit -am "deploy: $VERSION"
++          git push
+diff --git a/.gitignore b/.gitignore
+index 7903eb0..e57152b 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -5,3 +5,9 @@ node_modules
+ *.tsbuildinfo
+ next-env.d.ts
+ infra/k8s/overlays/production/secrets.env
++# Terraform: o estado guarda segredos
++**/.terraform/
++*.tfstate
++*.tfstate.*
++*.tfvars
++*.tfplan
+diff --git a/README.md b/README.md
+index 25df57a..d1777b5 100644
+--- a/README.md
++++ b/README.md
+@@ -68,9 +68,70 @@ Os eventos não levam e-mail, CEP nem dados de pagamento. Os testes exigem `CLIC
+ para o Docker. O primeiro usuário vira admin colocando o id em `ADMIN_USER_IDS` (`infra/k8s/base/config.yaml`)
+ e rodando `kubectl apply -k infra/k8s/overlays/local` seguido de `kubectl -n shop rollout restart deployment gateway`.
+ 
+-`infra/k8s/overlays/production` é um ponto de partida: preencha domínios, imagens e segredos e use
+-infraestrutura gerenciada. Falta: NetworkPolicy, autoscaling, TLS interno e limite de requisições por IP real
+-(atrás do Gateway e do BFF vários clientes compartilham o mesmo IP).
++## Feature flags
++Regras em `infra/k8s/base/flags.json` (flagd + OpenFeature). Mudou no Git, o Argo CD aplica e o flagd recarrega
++sem reiniciar (o kubelet pode levar cerca de um minuto para atualizar o arquivo no pod).
++
++| flag | desligada |
++|---|---|
++| `checkout` | `POST /v1/orders` responde 503 e o carrinho avisa |
++| `search` | a busca cai para o filtro por nome no catálogo |
++| `recommendations` | a lista de relacionados some |
++
++`GET /v1/features` devolve o estado atual (com token, vale a regra do usuário). Webhooks e rotas do painel nunca
++dependem de flag. Liberar para parte dos usuários, por exemplo 10% sem recomendações:
++
++    "recommendations": { "state": "ENABLED", "variants": { "on": true, "off": false }, "defaultVariant": "on",
++      "targeting": { "fractional": [["off", 10], ["on", 90]] } }
++
++Regra por usuário só vale em chamadas com login; recomendações e busca são públicas, então hoje só `checkout`
++e `/v1/features` recebem o usuário. Para uma flag nova, inclua em `FLAGS` no gateway e no `flags.json`.
++
++## Observabilidade
++OpenTelemetry nos serviços -> Collector -> Tempo (traces), Prometheus (métricas) e Loki (logs), vistos no Grafana.
++O Tempo também gera o mapa de serviços. Os alertas ficam em `infra/observability/alerts.yaml`; **não há
++Alertmanager**, então eles aparecem no Prometheus mas não notificam ninguém.
++
++    docker compose --profile observability up -d     # e OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 no .env
++
++No Kubernetes, `kubectl apply -k infra/observability` usa os mesmos arquivos de configuração.
++
++## Produção: Terraform, Cloudflare e Argo CD
++    visitante -> Cloudflare (DNS, TLS, cache, limite) -> Tunnel -> cloudflared -> Envoy Gateway -> serviços
++    git push -> Argo CD -> cluster
++
++O cluster não precisa de IP público. Você precisa de: um cluster Kubernetes com StorageClass padrão, o domínio
++no Cloudflare, o repositório no GitHub e bancos/Redis/Kafka/OpenSearch/ClickHouse/Temporal gerenciados.
++
++1. Em `infra/k8s/overlays/production`: troque `example.com` (`hosts.yaml`, `config.yaml`), os endereços da
++   infraestrutura e `SEU-USUARIO` (`kustomization.yaml`). Faça commit e push.
++2. Publique a primeira versão: `git tag v1.0.0 && git push origin v1.0.0` (workflow `release`). Espere terminar.
++   Se os pacotes do GHCR forem privados, torne-os públicos ou configure um `imagePullSecret`.
++3. Cloudflare (token com Tunnel, DNS, Zone Settings, Cache Rules, WAF, R2 e Access: edição):
++
++       cd infra/terraform/cloudflare && cp terraform.tfvars.example terraform.tfvars   # preencha
++       export CLOUDFLARE_API_TOKEN=...
++       terraform init && terraform apply
++
++4. Cluster:
++
++       export TF_VAR_tunnel_token="$(terraform output -raw tunnel_token)"
++       cd ../cluster && cp terraform.tfvars.example terraform.tfvars                    # preencha
++       terraform init && terraform apply
++
++5. Segredos da aplicação, fora do Git e do estado do Terraform:
++
++       kubectl -n shop create secret generic shop-secrets --from-env-file=secrets.env
++
++Cuidados:
++- O estado do Terraform guarda o token do túnel e a senha do Grafana: use um backend remoto com acesso restrito.
++- TLS e rulesets valem para a zona inteira. Se ela já tem regras de cache ou de rate limit, importe antes.
++- Depois de mudar o ConfigMap `shop-config`, rode `kubectl -n shop rollout restart deployment`.
++- `CLIENT_IP_HEADER` só é seguro enquanto a única entrada for o túnel. As chamadas feitas pelo servidor do Next
++  (páginas da loja) ainda contam no limite do gateway pelo IP do pod `web`.
++- Painel: preencha `admin_emails` para colocá-lo atrás do Cloudflare Access.
++
++Falta: NetworkPolicy, autoscaling e TLS interno.
+ 
+ ## Frete
+ Com `MELHORENVIO_TOKEN`, `MELHORENVIO_CONTACT_EMAIL` e `SHIPPING_ORIGIN_CEP` a cotação é real (Melhor Envio:
+@@ -99,15 +160,15 @@ Pix e boleto não estão implementados. As telas de cartão e as APIs reais aind
+ 
+ ## O que ainda NÃO está pronto
+ - Kafka, OpenSearch, docker-compose, Stripe e Resend nunca foram executados.
++- Terraform, Argo CD, Cloudflare, os manifests de observabilidade no cluster e o Grafana ainda não foram aplicados de verdade.
+ - Upload para Cloudinary, R2 e S3 e estorno no Stripe/Mercado Pago ainda não foram testados com chaves.
+ - Reembolso é só total. Imagem antiga não é apagada do armazenamento. Mensagens de erro da API são só em português.
+-- Antes de produção: TLS no gRPC, um usuário de banco por serviço, verificação de e-mail,   limite de requisições por IP real do cliente, migrações versionadas, métricas e alertas
+-  (`dead_letters` é consultada à mão). Cobrança que falha sempre continua travando a partição, de propósito.
++- Antes de produção: TLS no gRPC, um usuário de banco por serviço, verificação de e-mail,   limite de requisições por IP real do cliente, migrações versionadas, notificação dos alertas. Cobrança que falha sempre continua travando a partição, de propósito.
+ - A indexação da busca lê só os primeiros 200 resultados do catálogo (falta paginação).
+ - A cotação do Melhor Envio não foi testada com token real; a compra de etiqueta não está integrada.
+ - Excluir produto é exclusão lógica: os pedidos antigos continuam íntegros.
+ 
+ ## Falta
+-OpenTelemetry/Grafana/Sentry, OpenAPI, PgBouncer,
+-app Expo, Terraform, Argo CD, feature flags,
++Sentry, Alertmanager, OpenAPI, PgBouncer,
++app Expo,
+ Playwright, Testcontainers, Pact, k6.
+diff --git a/apps/admin/app/api/[...path]/route.ts b/apps/admin/app/api/[...path]/route.ts
+index b41be7b..41828cb 100644
+--- a/apps/admin/app/api/[...path]/route.ts
++++ b/apps/admin/app/api/[...path]/route.ts
+@@ -8,7 +8,7 @@ async function handle(req: NextRequest, { params }: { params: Promise<{ path: st
+   const path = (await params).path.map(encodeURIComponent).join("/");
+   const jar = await cookies();
+   const headers: Record<string, string> = { origin: process.env.WEB_URL ?? "http://localhost:3000" /* origem confiável no identity */ };
+-  for (const h of ["content-type", "idempotency-key"]) if (req.headers.get(h)) headers[h] = req.headers.get(h)!;
++  for (const h of ["content-type", "idempotency-key", "cf-connecting-ip"]) if (req.headers.get(h)) headers[h] = req.headers.get(h)!;
+   const session = jar.get("admin_session")?.value;
+   if (session) headers.authorization = `Bearer ${session}`;
+ 
+diff --git a/apps/web/app/api/[...path]/route.ts b/apps/web/app/api/[...path]/route.ts
+index 03afcab..582e2ea 100644
+--- a/apps/web/app/api/[...path]/route.ts
++++ b/apps/web/app/api/[...path]/route.ts
+@@ -8,7 +8,7 @@ async function handle(req: NextRequest, { params }: { params: Promise<{ path: st
+   const path = (await params).path.map(encodeURIComponent).join("/");
+   const jar = await cookies();
+   const headers: Record<string, string> = { origin: process.env.WEB_URL ?? "http://localhost:3000" };
+-  for (const h of ["content-type", "idempotency-key"]) if (req.headers.get(h)) headers[h] = req.headers.get(h)!;
++  for (const h of ["content-type", "idempotency-key", "cf-connecting-ip"]) if (req.headers.get(h)) headers[h] = req.headers.get(h)!;
+   const session = jar.get("session")?.value;
+   if (session) headers.authorization = `Bearer ${session}`;
+ 
+diff --git a/apps/web/app/carrinho/page.tsx b/apps/web/app/carrinho/page.tsx
+index 679fdb1..dc11571 100644
+--- a/apps/web/app/carrinho/page.tsx
++++ b/apps/web/app/carrinho/page.tsx
+@@ -17,6 +17,8 @@ export default function Cart() {
+   const { cep, setCep, service, setService, keyFor, done } = useCheckout();
+   const qc = useQueryClient();
+   const config = useQuery({ queryKey: ["payment-config"], queryFn: () => api<Config>("/payments/config") });
++  // flag "checkout": o gateway também recusa o pedido; aqui só evitamos mostrar o formulário
++  const features = useQuery({ queryKey: ["features"], queryFn: () => api<{ checkout: boolean }>("/features"), refetchInterval: 30_000 });
+   const cart = useQuery({ queryKey: ["cart"], queryFn: () => api<CartItem[]>("/cart") });
+   const products = useQuery({ queryKey: ["products"], queryFn: () => api<Product[]>("/products") });
+   const byId = new Map(products.data?.flatMap((p) => p.variants.map((v) => [v.id, { ...v, product: p.name }] as const)));
+@@ -75,7 +77,7 @@ export default function Cart() {
+           ))}
+         </fieldset>
+       )}
+-      {option && config.data && products.data ? (
++      {features.data?.checkout === false ? <p role="status">{t("checkoutOff")}</p> : option && config.data && products.data ? (
+         <>
+           <p className="font-semibold">{t("total", { price: money(itemsCents + option.priceCents) })}</p>
+           <PaymentForm config={config.data} amountCents={itemsCents + option.priceCents}
+diff --git a/apps/web/messages/en.json b/apps/web/messages/en.json
+index f6b1894..c6453ba 100644
+--- a/apps/web/messages/en.json
++++ b/apps/web/messages/en.json
+@@ -26,7 +26,8 @@
+     "shippingOptions": "Delivery",
+     "days": "{days} business days",
+     "unavailable": "Product unavailable",
+-    "remove": "Remove"
++    "remove": "Remove",
++    "checkoutOff": "Checkout is temporarily disabled. Please try again later."
+   },
+   "payment": {
+     "checkCard": "Check your card details",
+diff --git a/apps/web/messages/pt-BR.json b/apps/web/messages/pt-BR.json
+index b4b2f69..ceec912 100644
+--- a/apps/web/messages/pt-BR.json
++++ b/apps/web/messages/pt-BR.json
+@@ -26,7 +26,8 @@
+     "shippingOptions": "Entrega",
+     "days": "{days} dias úteis",
+     "unavailable": "Produto indisponível",
+-    "remove": "Remover"
++    "remove": "Remover",
++    "checkoutOff": "Compras temporariamente desativadas. Tente mais tarde."
+   },
+   "payment": {
+     "checkCard": "Confira os dados do cartão",
+diff --git a/docker-compose.yml b/docker-compose.yml
+index 8f5a513..1c13887 100644
+--- a/docker-compose.yml
++++ b/docker-compose.yml
+@@ -46,7 +46,7 @@ services:
+   prometheus:
+     profiles: [observability]
+     image: prom/prometheus:v3.16.0
+-    command: ["--config.file=/etc/prometheus/prometheus.yaml", "--web.enable-otlp-receiver", "--storage.tsdb.retention.time=7d"]
++    command: ["--config.file=/etc/prometheus/prometheus.yaml", "--web.enable-otlp-receiver", "--web.enable-remote-write-receiver", "--storage.tsdb.retention.time=7d"]
+     ports: ["127.0.0.1:9090:9090"]
+     volumes: ["./infra/observability/prometheus.yaml:/etc/prometheus/prometheus.yaml:ro", "./infra/observability/alerts.yaml:/etc/prometheus/alerts.yaml:ro", "prometheus:/prometheus"]
+   loki:
+@@ -68,5 +68,5 @@ services:
+     volumes:
+       - ./infra/observability/grafana/datasources:/etc/grafana/provisioning/datasources:ro
+       - ./infra/observability/grafana/dashboards.yaml:/etc/grafana/provisioning/dashboards/shop.yaml:ro
+-      - ./infra/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
++      - ./infra/observability/grafana/dashboards:/etc/grafana/dashboards:ro
+ volumes: { pg: {}, temporal: {}, clickhouse: {}, prometheus: {}, loki: {}, tempo: {} }
+diff --git a/infra/argocd/apps/Chart.yaml b/infra/argocd/apps/Chart.yaml
+new file mode 100644
+index 0000000..87bbb19
+--- /dev/null
++++ b/infra/argocd/apps/Chart.yaml
+@@ -0,0 +1,4 @@
++apiVersion: v2
++name: shop-apps
++description: AppProject e Applications da loja (instalado pela Application raiz criada no Terraform)
++version: 0.1.0
+diff --git a/infra/argocd/apps/templates/applications.yaml b/infra/argocd/apps/templates/applications.yaml
+new file mode 100644
+index 0000000..42babcb
+--- /dev/null
++++ b/infra/argocd/apps/templates/applications.yaml
+@@ -0,0 +1,26 @@
++{{- range $app := list
++  (dict "name" "observability" "path" "infra/observability" "namespace" "observability")
++  (dict "name" "shop" "path" "infra/k8s/overlays/production" "namespace" "shop")
++  (dict "name" "cloudflared" "path" "infra/k8s/cloudflared" "namespace" "cloudflared") }}
++---
++apiVersion: argoproj.io/v1alpha1
++kind: Application
++metadata:
++  name: {{ $app.name }}
++  namespace: argocd
++spec:
++  project: shop
++  source:
++    repoURL: {{ $.Values.repoURL | quote }}
++    targetRevision: {{ $.Values.revision | quote }}
++    path: {{ $app.path }}
++  destination:
++    server: https://kubernetes.default.svc
++    namespace: {{ $app.namespace }}
++  syncPolicy:
++    automated: { prune: true, selfHeal: true }
++    syncOptions: [ServerSideApply=true]
++    retry:
++      limit: 10
++      backoff: { duration: 15s, factor: 2, maxDuration: 3m }
++{{- end }}
+diff --git a/infra/argocd/apps/templates/project.yaml b/infra/argocd/apps/templates/project.yaml
+new file mode 100644
+index 0000000..1238a53
+--- /dev/null
++++ b/infra/argocd/apps/templates/project.yaml
+@@ -0,0 +1,14 @@
++apiVersion: argoproj.io/v1alpha1
++kind: AppProject
++metadata:
++  name: shop
++  namespace: argocd
++spec:
++  sourceRepos: [{{ .Values.repoURL | quote }}]
++  destinations:
++    - { server: https://kubernetes.default.svc, namespace: shop }
++    - { server: https://kubernetes.default.svc, namespace: observability }
++    - { server: https://kubernetes.default.svc, namespace: cloudflared }
++  clusterResourceWhitelist:
++    - { group: "", kind: Namespace }
++    - { group: gateway.networking.k8s.io, kind: GatewayClass }
+diff --git a/infra/argocd/apps/values.yaml b/infra/argocd/apps/values.yaml
+new file mode 100644
+index 0000000..2d6a2fb
+--- /dev/null
++++ b/infra/argocd/apps/values.yaml
+@@ -0,0 +1,3 @@
++# Sobrescritos pelo Terraform (variáveis repo_url e revision).
++repoURL: https://github.com/SEU-USUARIO/SEU-REPO.git
++revision: main
+diff --git a/infra/k8s/cloudflared/cloudflared.yaml b/infra/k8s/cloudflared/cloudflared.yaml
+new file mode 100644
+index 0000000..01e1d14
+--- /dev/null
++++ b/infra/k8s/cloudflared/cloudflared.yaml
+@@ -0,0 +1,34 @@
++# Cloudflare Tunnel: conexão de saída até o Cloudflare, sem IP público nem porta aberta no cluster.
++# As rotas do túnel são geridas pelo Terraform; o Secret `cloudflared-token` também é criado por ele.
++apiVersion: apps/v1
++kind: Deployment
++metadata:
++  name: cloudflared
++  labels: { app: cloudflared }
++spec:
++  replicas: 2
++  selector: { matchLabels: { app: cloudflared } }
++  template:
++    metadata:
++      labels: { app: cloudflared }
++    spec:
++      enableServiceLinks: false
++      automountServiceAccountToken: false
++      securityContext: { runAsNonRoot: true, runAsUser: 65532 }
++      topologySpreadConstraints:
++        - { maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: { matchLabels: { app: cloudflared } } }
++      containers:
++        - name: cloudflared
++          image: cloudflare/cloudflared:2026.12.2
++          args: [tunnel, --no-autoupdate, --metrics, "0.0.0.0:2000", run]
++          env:
++            - name: TUNNEL_TOKEN
++              valueFrom: { secretKeyRef: { name: cloudflared-token, key: token } }
++          ports:
++            - { name: metrics, containerPort: 2000 }
++          readinessProbe: { httpGet: { path: /ready, port: metrics } }
++          livenessProbe: { httpGet: { path: /ready, port: metrics }, initialDelaySeconds: 30, failureThreshold: 6 }
++          resources:
++            requests: { cpu: 20m, memory: 64Mi }
++            limits: { memory: 256Mi }
++          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+diff --git a/infra/k8s/cloudflared/kustomization.yaml b/infra/k8s/cloudflared/kustomization.yaml
+new file mode 100644
+index 0000000..e569958
+--- /dev/null
++++ b/infra/k8s/cloudflared/kustomization.yaml
+@@ -0,0 +1,4 @@
++apiVersion: kustomize.config.k8s.io/v1beta1
++kind: Kustomization
++namespace: cloudflared
++resources: [cloudflared.yaml]
+diff --git a/infra/k8s/overlays/production/config.yaml b/infra/k8s/overlays/production/config.yaml
+index 691221d..f885eb4 100644
+--- a/infra/k8s/overlays/production/config.yaml
++++ b/infra/k8s/overlays/production/config.yaml
+@@ -12,5 +12,7 @@ data:
+   TEMPORAL_ADDRESS: temporal.example.internal:7233
+   CLICKHOUSE_URL: http://clickhouse.example.internal:8123
+   PAYMENT_PROVIDER: stripe
++  # só é seguro porque a única entrada pública é o Cloudflare Tunnel
++  CLIENT_IP_HEADER: cf-connecting-ip
+   # guarda 20% dos traces (métricas e logs continuam completos)
+   OTEL_TRACES_SAMPLER_ARG: "0.2"
+diff --git a/infra/k8s/overlays/production/envoy-gateway.yaml b/infra/k8s/overlays/production/envoy-gateway.yaml
+new file mode 100644
+index 0000000..4dd7f27
+--- /dev/null
++++ b/infra/k8s/overlays/production/envoy-gateway.yaml
+@@ -0,0 +1,9 @@
++# TLS termina no Cloudflare; dentro do cluster o tráfego chega pelo túnel.
++apiVersion: gateway.networking.k8s.io/v1
++kind: Gateway
++metadata:
++  name: shop
++spec:
++  gatewayClassName: envoy
++  infrastructure:
++    parametersRef: { group: gateway.envoyproxy.io, kind: EnvoyProxy, name: shop }
+diff --git a/infra/k8s/overlays/production/envoy-proxy.yaml b/infra/k8s/overlays/production/envoy-proxy.yaml
+new file mode 100644
+index 0000000..40c7879
+--- /dev/null
++++ b/infra/k8s/overlays/production/envoy-proxy.yaml
+@@ -0,0 +1,10 @@
++# Nome fixo e só interno para o Service do Envoy: é o destino do Cloudflare Tunnel.
++apiVersion: gateway.envoyproxy.io/v1alpha1
++kind: EnvoyProxy
++metadata:
++  name: shop
++spec:
++  provider:
++    type: Kubernetes
++    kubernetes:
++      envoyService: { name: shop-envoy, type: ClusterIP }
+diff --git a/infra/k8s/overlays/production/hosts.yaml b/infra/k8s/overlays/production/hosts.yaml
+new file mode 100644
+index 0000000..45bebd4
+--- /dev/null
++++ b/infra/k8s/overlays/production/hosts.yaml
+@@ -0,0 +1,18 @@
++# Troque example.com pelo mesmo `domain` usado no Terraform (e WEB_URL em config.yaml).
++apiVersion: gateway.networking.k8s.io/v1
++kind: HTTPRoute
++metadata: { name: web }
++spec:
++  hostnames: [loja.example.com]
++---
++apiVersion: gateway.networking.k8s.io/v1
++kind: HTTPRoute
++metadata: { name: admin }
++spec:
++  hostnames: [painel.example.com]
++---
++apiVersion: gateway.networking.k8s.io/v1
++kind: HTTPRoute
++metadata: { name: api }
++spec:
++  hostnames: [api.example.com]
+diff --git a/infra/k8s/overlays/production/https.yaml b/infra/k8s/overlays/production/https.yaml
+deleted file mode 100644
+index e671f05..0000000
+--- a/infra/k8s/overlays/production/https.yaml
++++ /dev/null
+@@ -1,13 +0,0 @@
+-# O certificado vem do Secret `shop-tls` (crie com cert-manager ou kubectl).
+-apiVersion: gateway.networking.k8s.io/v1
+-kind: Gateway
+-metadata:
+-  name: shop
+-spec:
+-  gatewayClassName: envoy
+-  listeners:
+-    - name: http
+-      protocol: HTTPS
+-      port: 443
+-      tls: { mode: Terminate, certificateRefs: [{ name: shop-tls }] }
+-      allowedRoutes: { namespaces: { from: Same } }
+diff --git a/infra/k8s/overlays/production/kustomization.yaml b/infra/k8s/overlays/production/kustomization.yaml
+index eecda91..fd9e52e 100644
+--- a/infra/k8s/overlays/production/kustomization.yaml
++++ b/infra/k8s/overlays/production/kustomization.yaml
+@@ -3,10 +3,11 @@ kind: Kustomization
+ namespace: shop
+ # Banco, Redis, Kafka, OpenSearch, ClickHouse e Temporal: use serviços gerenciados e ajuste os endereços abaixo.
+ # O Secret `shop-secrets` é criado fora do Git (veja secrets.example.env).
+-resources: [namespace.yaml, ../../base]
++resources: [namespace.yaml, ../../base, ../../platform, envoy-proxy.yaml]
+ patches:
+   - path: config.yaml
+-  - path: https.yaml
++  - path: envoy-gateway.yaml
++  - path: hosts.yaml
+ # troque pelo seu registro e pela versão publicada
+ images:
+   - { name: shop/gateway, newName: ghcr.io/SEU-USUARIO/shop-gateway, newTag: "1.0.0" }
+diff --git a/infra/k8s/overlays/production/secrets.example.env b/infra/k8s/overlays/production/secrets.example.env
+index 64d2526..a5ddda7 100644
+--- a/infra/k8s/overlays/production/secrets.example.env
++++ b/infra/k8s/overlays/production/secrets.example.env
+@@ -18,7 +18,12 @@ STRIPE_WEBHOOK_SECRET=
+ MELHORENVIO_TOKEN=
+ MELHORENVIO_CONTACT_EMAIL=
+ SHIPPING_ORIGIN_CEP=
+-# imagens: um provedor (ex.: Cloudinary)
++# imagens: um provedor. R2: valores em `terraform -chdir=infra/terraform/cloudflare output r2_env`
++R2_ACCOUNT_ID=
++R2_ACCESS_KEY_ID=
++R2_SECRET_ACCESS_KEY=
++R2_BUCKET=
++R2_PUBLIC_URL=
+ CLOUDINARY_URL=
+ RESEND_API_KEY=
+ MAIL_FROM=
+diff --git a/infra/k8s/overlays/local/gatewayclass.yaml b/infra/k8s/platform/gatewayclass.yaml
+similarity index 100%
+rename from infra/k8s/overlays/local/gatewayclass.yaml
+rename to infra/k8s/platform/gatewayclass.yaml
+diff --git a/infra/k8s/platform/kustomization.yaml b/infra/k8s/platform/kustomization.yaml
+new file mode 100644
+index 0000000..7f7fbea
+--- /dev/null
++++ b/infra/k8s/platform/kustomization.yaml
+@@ -0,0 +1,4 @@
++# Recursos do cluster inteiro (um por cluster, não por ambiente).
++apiVersion: kustomize.config.k8s.io/v1beta1
++kind: Kustomization
++resources: [gatewayclass.yaml]
+diff --git a/infra/observability/grafana/dashboards.yaml b/infra/observability/grafana/dashboards.yaml
+index f5b6cba..f349136 100644
+--- a/infra/observability/grafana/dashboards.yaml
++++ b/infra/observability/grafana/dashboards.yaml
+@@ -3,4 +3,4 @@ providers:
+   - name: shop
+     folder: Loja
+     type: file
+-    options: { path: /var/lib/grafana/dashboards }
++    options: { path: /etc/grafana/dashboards }
+diff --git a/infra/observability/grafana/dashboards/shop.json b/infra/observability/grafana/dashboards/shop.json
+index c94ef77..c6235f4 100644
+--- a/infra/observability/grafana/dashboards/shop.json
++++ b/infra/observability/grafana/dashboards/shop.json
+@@ -205,6 +205,28 @@
+      "expr": "{service_name=~\"$service\"}"
+     }
+    ]
++  },
++  {
++   "id": 8,
++   "title": "Feature flags avaliadas por segundo",
++   "type": "timeseries",
++   "gridPos": {
++    "x": 0,
++    "y": 24,
++    "w": 24,
++    "h": 7
++   },
++   "datasource": {
++    "type": "prometheus",
++    "uid": "prometheus"
++   },
++   "targets": [
++    {
++     "refId": "A",
++     "expr": "sum by (flag, value) (rate(shop_flags_evaluations_total[$__rate_interval]))",
++     "legendFormat": "{{flag}}={{value}}"
++    }
++   ]
+   }
+  ]
+-}
+\ No newline at end of file
++}
+diff --git a/infra/observability/grafana/datasources/datasources.yaml b/infra/observability/grafana/datasources/datasources.yaml
+index e83d791..0952900 100644
+--- a/infra/observability/grafana/datasources/datasources.yaml
++++ b/infra/observability/grafana/datasources/datasources.yaml
+@@ -17,6 +17,8 @@ datasources:
+     type: tempo
+     url: http://tempo:3200
+     jsonData:
++      serviceMap: { datasourceUid: prometheus }
++      nodeGraph: { enabled: true }
+       tracesToLogsV2:
+         datasourceUid: loki
+         customQuery: true
+diff --git a/infra/observability/kustomization.yaml b/infra/observability/kustomization.yaml
+new file mode 100644
+index 0000000..2836a8d
+--- /dev/null
++++ b/infra/observability/kustomization.yaml
+@@ -0,0 +1,23 @@
++# Stack no Kubernetes com as MESMAS configs do docker compose (por isso o kustomization fica aqui).
++# Requer o Secret grafana-admin (chave `password`), criado pelo Terraform ou pelo k8s-local.sh.
++# Sem rota pública: acesse o Grafana com `kubectl -n observability port-forward svc/grafana 3002:3000`.
++apiVersion: kustomize.config.k8s.io/v1beta1
++kind: Kustomization
++namespace: observability
++resources: [namespace.yaml, stack.yaml]
++# o sufixo com hash faz o pod reiniciar quando a config muda
++configMapGenerator:
++  - name: otel-collector-config
++    files: [otel-collector.yaml]
++  - name: prometheus-config
++    files: [prometheus.yaml, alerts.yaml]
++  - name: loki-config
++    files: [loki.yaml]
++  - name: tempo-config
++    files: [tempo.yaml]
++  - name: grafana-datasources
++    files: [grafana/datasources/datasources.yaml]
++  - name: grafana-providers
++    files: [shop.yaml=grafana/dashboards.yaml]
++  - name: grafana-dashboards
++    files: [grafana/dashboards/shop.json]
+diff --git a/infra/observability/namespace.yaml b/infra/observability/namespace.yaml
+new file mode 100644
+index 0000000..4f75b8c
+--- /dev/null
++++ b/infra/observability/namespace.yaml
+@@ -0,0 +1,4 @@
++apiVersion: v1
++kind: Namespace
++metadata:
++  name: observability
+diff --git a/infra/observability/stack.yaml b/infra/observability/stack.yaml
+new file mode 100644
+index 0000000..b6b2578
+--- /dev/null
++++ b/infra/observability/stack.yaml
+@@ -0,0 +1,273 @@
++# Uma réplica de cada, com disco local. Para volume grande, troque por armazenamento de objetos.
++apiVersion: apps/v1
++kind: Deployment
++metadata:
++  name: otel-collector
++  labels: { app: otel-collector }
++spec:
++  replicas: 1
++  selector: { matchLabels: { app: otel-collector } }
++  template:
++    metadata:
++      labels: { app: otel-collector }
++    spec:
++      enableServiceLinks: false
++      automountServiceAccountToken: false
++      securityContext: { runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001 }
++      containers:
++        - name: otel-collector
++          image: otel/opentelemetry-collector-contrib:0.166.0
++          args: ["--config=/etc/otel/otel-collector.yaml"]
++          ports:
++            - { name: otlp-grpc, containerPort: 4317 }
++            - { name: otlp-http, containerPort: 4318 }
++            - { name: metrics, containerPort: 8888 }
++            - { name: health, containerPort: 13133 }
++          readinessProbe: { httpGet: { path: /, port: health }, initialDelaySeconds: 10 }
++          resources:
++            requests: { cpu: 50m, memory: 128Mi }
++            limits: { memory: 512Mi }
++          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
++          volumeMounts:
++            - { name: config, mountPath: /etc/otel, readOnly: true }
++      volumes:
++        - name: config
++          configMap: { name: otel-collector-config }
++---
++apiVersion: v1
++kind: Service
++metadata:
++  name: otel-collector
++spec:
++  selector: { app: otel-collector }
++  ports:
++    - { name: otlp-grpc, port: 4317, targetPort: otlp-grpc }
++    - { name: otlp-http, port: 4318, targetPort: otlp-http }
++    - { name: metrics, port: 8888, targetPort: metrics }
++---
++apiVersion: apps/v1
++kind: Deployment
++metadata:
++  name: prometheus
++  labels: { app: prometheus }
++spec:
++  replicas: 1
++  # disco ReadWriteOnce: o pod antigo precisa soltar o volume antes do novo subir
++  strategy: { type: Recreate }
++  selector: { matchLabels: { app: prometheus } }
++  template:
++    metadata:
++      labels: { app: prometheus }
++    spec:
++      enableServiceLinks: false
++      automountServiceAccountToken: false
++      securityContext: { runAsNonRoot: true, runAsUser: 65534, fsGroup: 65534 }
++      containers:
++        - name: prometheus
++          image: prom/prometheus:v3.16.0
++          args: ["--config.file=/etc/prometheus/prometheus.yaml", "--web.enable-otlp-receiver", "--web.enable-remote-write-receiver", "--storage.tsdb.path=/prometheus", "--storage.tsdb.retention.time=15d"]
++          ports:
++            - { name: http, containerPort: 9090 }
++          readinessProbe: { httpGet: { path: /-/ready, port: http }, initialDelaySeconds: 10 }
++          resources:
++            requests: { cpu: 50m, memory: 256Mi }
++            limits: { memory: 2Gi }
++          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
++          volumeMounts:
++            - { name: config, mountPath: /etc/prometheus, readOnly: true }
++            - { name: data, mountPath: /prometheus }
++      volumes:
++        - name: config
++          configMap: { name: prometheus-config }
++        - name: data
++          persistentVolumeClaim: { claimName: prometheus-data }
++---
++apiVersion: v1
++kind: Service
++metadata:
++  name: prometheus
++spec:
++  selector: { app: prometheus }
++  ports:
++    - { name: http, port: 9090, targetPort: http }
++---
++apiVersion: v1
++kind: PersistentVolumeClaim
++metadata:
++  name: prometheus-data
++spec:
++  accessModes: [ReadWriteOnce]
++  resources: { requests: { storage: 20Gi } }
++---
++apiVersion: apps/v1
++kind: Deployment
++metadata:
++  name: loki
++  labels: { app: loki }
++spec:
++  replicas: 1
++  # disco ReadWriteOnce: o pod antigo precisa soltar o volume antes do novo subir
++  strategy: { type: Recreate }
++  selector: { matchLabels: { app: loki } }
++  template:
++    metadata:
++      labels: { app: loki }
++    spec:
++      enableServiceLinks: false
++      automountServiceAccountToken: false
++      securityContext: { runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001 }
++      containers:
++        - name: loki
++          image: grafana/loki:3.7.8
++          args: ["-config.file=/etc/loki/loki.yaml"]
++          ports:
++            - { name: http, containerPort: 3100 }
++          readinessProbe: { httpGet: { path: /ready, port: http }, initialDelaySeconds: 10 }
++          resources:
++            requests: { cpu: 50m, memory: 128Mi }
++            limits: { memory: 1Gi }
++          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
++          volumeMounts:
++            - { name: config, mountPath: /etc/loki, readOnly: true }
++            - { name: data, mountPath: /var/loki }
++      volumes:
++        - name: config
++          configMap: { name: loki-config }
++        - name: data
++          persistentVolumeClaim: { claimName: loki-data }
++---
++apiVersion: v1
++kind: Service
++metadata:
++  name: loki
++spec:
++  selector: { app: loki }
++  ports:
++    - { name: http, port: 3100, targetPort: http }
++---
++apiVersion: v1
++kind: PersistentVolumeClaim
++metadata:
++  name: loki-data
++spec:
++  accessModes: [ReadWriteOnce]
++  resources: { requests: { storage: 20Gi } }
++---
++apiVersion: apps/v1
++kind: Deployment
++metadata:
++  name: tempo
++  labels: { app: tempo }
++spec:
++  replicas: 1
++  # disco ReadWriteOnce: o pod antigo precisa soltar o volume antes do novo subir
++  strategy: { type: Recreate }
++  selector: { matchLabels: { app: tempo } }
++  template:
++    metadata:
++      labels: { app: tempo }
++    spec:
++      enableServiceLinks: false
++      automountServiceAccountToken: false
++      securityContext: { runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001 }
++      containers:
++        - name: tempo
++          image: grafana/tempo:3.0.6
++          args: ["-config.file=/etc/tempo/tempo.yaml"]
++          ports:
++            - { name: http, containerPort: 3200 }
++            - { name: otlp-grpc, containerPort: 4317 }
++          readinessProbe: { httpGet: { path: /ready, port: http }, initialDelaySeconds: 10 }
++          resources:
++            requests: { cpu: 50m, memory: 256Mi }
++            limits: { memory: 2Gi }
++          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
++          volumeMounts:
++            - { name: config, mountPath: /etc/tempo, readOnly: true }
++            - { name: data, mountPath: /var/tempo }
++      volumes:
++        - name: config
++          configMap: { name: tempo-config }
++        - name: data
++          persistentVolumeClaim: { claimName: tempo-data }
++---
++apiVersion: v1
++kind: Service
++metadata:
++  name: tempo
++spec:
++  selector: { app: tempo }
++  ports:
++    - { name: http, port: 3200, targetPort: http }
++    - { name: otlp-grpc, port: 4317, targetPort: otlp-grpc }
++---
++apiVersion: v1
++kind: PersistentVolumeClaim
++metadata:
++  name: tempo-data
++spec:
++  accessModes: [ReadWriteOnce]
++  resources: { requests: { storage: 20Gi } }
++---
++apiVersion: apps/v1
++kind: Deployment
++metadata:
++  name: grafana
++  labels: { app: grafana }
++spec:
++  replicas: 1
++  # disco ReadWriteOnce: o pod antigo precisa soltar o volume antes do novo subir
++  strategy: { type: Recreate }
++  selector: { matchLabels: { app: grafana } }
++  template:
++    metadata:
++      labels: { app: grafana }
++    spec:
++      enableServiceLinks: false
++      automountServiceAccountToken: false
++      securityContext: { runAsNonRoot: true, runAsUser: 472, fsGroup: 472 }
++      containers:
++        - name: grafana
++          image: grafana/grafana:13.3.3
++          ports:
++            - { name: http, containerPort: 3000 }
++          env:
++            - name: GF_SECURITY_ADMIN_PASSWORD
++              valueFrom: { secretKeyRef: { name: grafana-admin, key: password } }
++            - { name: GF_USERS_ALLOW_SIGN_UP, value: "false" }
++          readinessProbe: { httpGet: { path: /api/health, port: http }, initialDelaySeconds: 10 }
++          resources:
++            requests: { cpu: 50m, memory: 128Mi }
++            limits: { memory: 512Mi }
++          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
++          volumeMounts:
++            - { name: data, mountPath: /var/lib/grafana }
++            - { name: datasources, mountPath: /etc/grafana/provisioning/datasources, readOnly: true }
++            - { name: providers, mountPath: /etc/grafana/provisioning/dashboards, readOnly: true }
++            - { name: dashboards, mountPath: /etc/grafana/dashboards, readOnly: true }
++      volumes:
++        - name: data
++          persistentVolumeClaim: { claimName: grafana-data }
++        - name: datasources
++          configMap: { name: grafana-datasources }
++        - name: providers
++          configMap: { name: grafana-providers }
++        - name: dashboards
++          configMap: { name: grafana-dashboards }
++---
++apiVersion: v1
++kind: Service
++metadata:
++  name: grafana
++spec:
++  selector: { app: grafana }
++  ports:
++    - { name: http, port: 3000, targetPort: http }
++---
++apiVersion: v1
++kind: PersistentVolumeClaim
++metadata:
++  name: grafana-data
++spec:
++  accessModes: [ReadWriteOnce]
++  resources: { requests: { storage: 2Gi } }
+diff --git a/infra/observability/tempo.yaml b/infra/observability/tempo.yaml
+index 0df8901..f34191b 100644
+--- a/infra/observability/tempo.yaml
++++ b/infra/observability/tempo.yaml
+@@ -9,4 +9,15 @@ storage:
+     backend: local
+     wal: { path: /var/tempo/wal }
+     local: { path: /var/tempo/blocks }
++# gera métricas a partir dos traces (mapa de serviços no Grafana) e envia ao Prometheus
++metrics_generator:
++  storage:
++    path: /var/tempo/generator/wal
++    remote_write:
++      - url: http://prometheus:9090/api/v1/write
++        send_exemplars: true
++overrides:
++  defaults:
++    metrics_generator:
++      processors: [service-graphs, span-metrics]
+ usage_report: { reporting_enabled: false }
+diff --git a/infra/terraform/cloudflare/main.tf b/infra/terraform/cloudflare/main.tf
+new file mode 100644
+index 0000000..bddacdc
+--- /dev/null
++++ b/infra/terraform/cloudflare/main.tf
+@@ -0,0 +1,163 @@
++# Borda da loja no Cloudflare: túnel, DNS, TLS, cache, limite de requisições e bucket de imagens.
++# Autenticação: export CLOUDFLARE_API_TOKEN=...
++terraform {
++  required_version = ">= 1.6"
++  required_providers {
++    cloudflare = {
++      source  = "cloudflare/cloudflare"
++      version = "~> 5.30"
++    }
++    random = {
++      source  = "hashicorp/random"
++      version = "~> 3.9"
++    }
++  }
++}
++
++provider "cloudflare" {}
++
++locals {
++  hosts = {
++    web   = "${var.subdomains.web}.${var.domain}"
++    admin = "${var.subdomains.admin}.${var.domain}"
++    api   = "${var.subdomains.api}.${var.domain}"
++  }
++  images_host = "${var.subdomains.images}.${var.domain}"
++}
++
++# ---------- túnel e DNS ----------
++resource "random_bytes" "tunnel_secret" {
++  length = 32
++}
++
++resource "cloudflare_zero_trust_tunnel_cloudflared" "shop" {
++  account_id    = var.account_id
++  name          = var.name
++  config_src    = "cloudflare"
++  tunnel_secret = random_bytes.tunnel_secret.base64
++}
++
++resource "cloudflare_zero_trust_tunnel_cloudflared_config" "shop" {
++  account_id = var.account_id
++  tunnel_id  = cloudflare_zero_trust_tunnel_cloudflared.shop.id
++  config = {
++    # o Envoy escolhe a rota pelo Host; o último item é obrigatório e recusa o resto
++    ingress = concat(
++      [for host in values(local.hosts) : { hostname = host, service = var.origin_service }],
++      [{ service = "http_status:404" }],
++    )
++  }
++}
++
++data "cloudflare_zero_trust_tunnel_cloudflared_token" "shop" {
++  account_id = var.account_id
++  tunnel_id  = cloudflare_zero_trust_tunnel_cloudflared.shop.id
++}
++
++resource "cloudflare_dns_record" "app" {
++  for_each = local.hosts
++  zone_id  = var.zone_id
++  name     = each.value
++  type     = "CNAME"
++  content  = "${cloudflare_zero_trust_tunnel_cloudflared.shop.id}.cfargotunnel.com"
++  proxied  = true
++  ttl      = 1
++}
++
++# ---------- TLS (valem para a ZONA inteira) ----------
++resource "cloudflare_zone_setting" "tls" {
++  for_each = var.manage_zone_settings ? {
++    always_use_https = "on"
++    min_tls_version  = "1.2"
++  } : {}
++  zone_id    = var.zone_id
++  setting_id = each.key
++  value      = each.value
++}
++
++# ---------- cache ----------
++# A zona aceita um só ruleset por fase. Se já existir um, importe-o antes do apply.
++resource "cloudflare_ruleset" "cache" {
++  zone_id = var.zone_id
++  name    = "${var.name}-cache"
++  kind    = "zone"
++  phase   = "http_request_cache_settings"
++
++  rules = [
++    {
++      ref         = "bypass_dynamic"
++      description = "API e painel nunca são guardados em cache"
++      expression  = "http.host in {\"${local.hosts.api}\" \"${local.hosts.admin}\"}"
++      action      = "set_cache_settings"
++      action_parameters = {
++        cache = false
++      }
++    },
++    {
++      ref         = "cache_images"
++      description = "Imagens têm o hash do conteúdo no nome: respeita o Cache-Control da origem"
++      expression  = "http.host eq \"${local.images_host}\""
++      action      = "set_cache_settings"
++      action_parameters = {
++        cache    = true
++        edge_ttl = { mode = "respect_origin" }
++      }
++    },
++  ]
++}
++
++# ---------- limite de requisições ----------
++# Valores aceitos no plano Free (1 regra, janela e bloqueio de 10 s). Webhooks ficam de fora.
++resource "cloudflare_ruleset" "rate_limit" {
++  zone_id = var.zone_id
++  name    = "${var.name}-rate-limit"
++  kind    = "zone"
++  phase   = "http_ratelimit"
++
++  rules = [{
++    ref         = "auth_bruteforce"
++    description = "Força bruta em login e cadastro"
++    expression  = "starts_with(http.request.uri.path, \"/api/auth/\")"
++    action      = "block"
++    ratelimit = {
++      characteristics     = ["cf.colo.id", "ip.src"]
++      period              = 10
++      requests_per_period = var.auth_requests_per_10s
++      mitigation_timeout  = 10
++    }
++  }]
++}
++
++# ---------- imagens (R2) ----------
++resource "cloudflare_r2_bucket" "images" {
++  count      = var.create_images_bucket ? 1 : 0
++  account_id = var.account_id
++  name       = "${var.name}-images"
++}
++
++resource "cloudflare_r2_custom_domain" "images" {
++  count       = var.create_images_bucket ? 1 : 0
++  account_id  = var.account_id
++  bucket_name = cloudflare_r2_bucket.images[0].name
++  domain      = local.images_host
++  zone_id     = var.zone_id
++  enabled     = true
++  min_tls     = "1.2"
++}
++
++# ---------- painel atrás do Cloudflare Access (opcional) ----------
++resource "cloudflare_zero_trust_access_application" "admin" {
++  count            = length(var.admin_emails) > 0 ? 1 : 0
++  account_id       = var.account_id
++  name             = "${var.name}-painel"
++  type             = "self_hosted"
++  domain           = local.hosts.admin
++  session_duration = "8h"
++
++  policies = [{
++    name       = "administradores"
++    decision   = "allow"
++    precedence = 1
++    include    = [for e in var.admin_emails : { email = { email = e } }]
++  }]
++}
+diff --git a/infra/terraform/cloudflare/outputs.tf b/infra/terraform/cloudflare/outputs.tf
+new file mode 100644
+index 0000000..9d20a7c
+--- /dev/null
++++ b/infra/terraform/cloudflare/outputs.tf
+@@ -0,0 +1,18 @@
++output "tunnel_token" {
++  description = "Passe para a raiz cluster: TF_VAR_tunnel_token"
++  value       = data.cloudflare_zero_trust_tunnel_cloudflared_token.shop.token
++  sensitive   = true
++}
++
++output "hosts" {
++  value = local.hosts
++}
++
++output "r2_env" {
++  description = "Variáveis do R2 para o Secret shop-secrets (as chaves de acesso são criadas no painel)"
++  value = var.create_images_bucket ? {
++    R2_ACCOUNT_ID = var.account_id
++    R2_BUCKET     = cloudflare_r2_bucket.images[0].name
++    R2_PUBLIC_URL = "https://${local.images_host}"
++  } : null
++}
+diff --git a/infra/terraform/cloudflare/terraform.tfvars.example b/infra/terraform/cloudflare/terraform.tfvars.example
+new file mode 100644
+index 0000000..cec2de4
+--- /dev/null
++++ b/infra/terraform/cloudflare/terraform.tfvars.example
+@@ -0,0 +1,4 @@
++account_id = "0123456789abcdef0123456789abcdef"
++zone_id    = "0123456789abcdef0123456789abcdef"
++domain     = "example.com"
++# admin_emails = ["voce@example.com"]
+diff --git a/infra/terraform/cloudflare/variables.tf b/infra/terraform/cloudflare/variables.tf
+new file mode 100644
+index 0000000..f423977
+--- /dev/null
++++ b/infra/terraform/cloudflare/variables.tf
+@@ -0,0 +1,61 @@
++variable "account_id" {
++  description = "ID da conta Cloudflare"
++  type        = string
++}
++
++variable "zone_id" {
++  description = "ID da zona (o domínio já precisa estar no Cloudflare)"
++  type        = string
++}
++
++variable "domain" {
++  description = "Domínio da zona, ex.: minhaloja.com.br"
++  type        = string
++}
++
++variable "name" {
++  description = "Prefixo dos recursos"
++  type        = string
++  default     = "shop"
++}
++
++variable "subdomains" {
++  description = "Subdomínios; web, admin e api precisam bater com overlays/production/hosts.yaml"
++  type = object({
++    web    = optional(string, "loja")
++    admin  = optional(string, "painel")
++    api    = optional(string, "api")
++    images = optional(string, "cdn")
++  })
++  default = {}
++}
++
++variable "origin_service" {
++  description = "Destino do túnel dentro do cluster"
++  type        = string
++  default     = "http://shop-envoy.envoy-gateway-system.svc.cluster.local:80"
++}
++
++variable "manage_zone_settings" {
++  description = "Força HTTPS e TLS 1.2 na zona inteira"
++  type        = bool
++  default     = true
++}
++
++variable "auth_requests_per_10s" {
++  description = "Máximo de chamadas de login/cadastro por IP em 10 s"
++  type        = number
++  default     = 20
++}
++
++variable "create_images_bucket" {
++  description = "Cria o bucket R2 e o domínio do CDN (R2 precisa estar ativado na conta)"
++  type        = bool
++  default     = true
++}
++
++variable "admin_emails" {
++  description = "E-mails liberados no painel via Cloudflare Access; vazio não cria o Access"
++  type        = list(string)
++  default     = []
++}
+diff --git a/infra/terraform/cluster/main.tf b/infra/terraform/cluster/main.tf
+new file mode 100644
+index 0000000..dff429e
+--- /dev/null
++++ b/infra/terraform/cluster/main.tf
+@@ -0,0 +1,150 @@
++# Prepara um cluster Kubernetes que já existe: Envoy Gateway, Argo CD e os segredos da infraestrutura.
++# Daí em diante quem aplica a loja é o Argo CD, a partir do Git.
++terraform {
++  required_version = ">= 1.6"
++  required_providers {
++    helm = {
++      source  = "hashicorp/helm"
++      version = "~> 3.3"
++    }
++    kubernetes = {
++      source  = "hashicorp/kubernetes"
++      version = "~> 3.6"
++    }
++    random = {
++      source  = "hashicorp/random"
++      version = "~> 3.9"
++    }
++  }
++}
++
++provider "kubernetes" {
++  config_path    = var.kubeconfig
++  config_context = var.kube_context
++}
++
++provider "helm" {
++  kubernetes = {
++    config_path    = var.kubeconfig
++    config_context = var.kube_context
++  }
++}
++
++resource "kubernetes_namespace_v1" "ns" {
++  for_each = toset(["argocd", "shop", "observability", "cloudflared"])
++
++  metadata {
++    name = each.key
++  }
++
++  lifecycle {
++    # o Argo CD também anota o que aplica
++    ignore_changes = [metadata[0].annotations, metadata[0].labels]
++  }
++}
++
++resource "random_password" "grafana" {
++  length  = 32
++  special = false
++}
++
++resource "kubernetes_secret_v1" "grafana_admin" {
++  metadata {
++    name      = "grafana-admin"
++    namespace = kubernetes_namespace_v1.ns["observability"].metadata[0].name
++  }
++  data = {
++    password = random_password.grafana.result
++  }
++}
++
++resource "kubernetes_secret_v1" "cloudflared_token" {
++  metadata {
++    name      = "cloudflared-token"
++    namespace = kubernetes_namespace_v1.ns["cloudflared"].metadata[0].name
++  }
++  data = {
++    token = var.tunnel_token
++  }
++}
++
++# inclui os CRDs do Gateway API
++resource "helm_release" "envoy_gateway" {
++  name             = "eg"
++  repository       = "oci://docker.io/envoyproxy"
++  chart            = "gateway-helm"
++  version          = var.envoy_gateway_version
++  namespace        = "envoy-gateway-system"
++  create_namespace = true
++}
++
++resource "helm_release" "argocd" {
++  name       = "argocd"
++  repository = "https://argoproj.github.io/argo-helm"
++  chart      = "argo-cd"
++  version    = var.argocd_chart_version
++  namespace  = kubernetes_namespace_v1.ns["argocd"].metadata[0].name
++}
++
++# repositório privado: credencial só de leitura
++resource "kubernetes_secret_v1" "repo" {
++  count = var.repo_token == "" ? 0 : 1
++
++  metadata {
++    name      = "shop-repo"
++    namespace = kubernetes_namespace_v1.ns["argocd"].metadata[0].name
++    labels = {
++      "argocd.argoproj.io/secret-type" = "repository"
++    }
++  }
++  data = {
++    type     = "git"
++    url      = var.repo_url
++    username = "git"
++    password = var.repo_token
++  }
++}
++
++# Application raiz: aponta para infra/argocd/apps, que cria as demais
++resource "helm_release" "root_app" {
++  name       = "shop-root"
++  repository = "https://argoproj.github.io/argo-helm"
++  chart      = "argocd-apps"
++  version    = var.argocd_apps_chart_version
++  namespace  = kubernetes_namespace_v1.ns["argocd"].metadata[0].name
++
++  values = [yamlencode({
++    applications = {
++      shop-root = {
++        namespace = "argocd"
++        project   = "default"
++        source = {
++          repoURL        = var.repo_url
++          targetRevision = var.revision
++          path           = "infra/argocd/apps"
++          helm = {
++            parameters = [
++              { name = "repoURL", value = var.repo_url },
++              { name = "revision", value = var.revision },
++            ]
++          }
++        }
++        destination = {
++          server    = "https://kubernetes.default.svc"
++          namespace = "argocd"
++        }
++        syncPolicy = {
++          automated = { prune = true, selfHeal = true }
++        }
++      }
++    }
++  })]
++
++  depends_on = [
++    helm_release.argocd,
++    helm_release.envoy_gateway,
++    kubernetes_secret_v1.repo,
++    kubernetes_secret_v1.grafana_admin,
++    kubernetes_secret_v1.cloudflared_token,
++  ]
++}
+diff --git a/infra/terraform/cluster/outputs.tf b/infra/terraform/cluster/outputs.tf
+new file mode 100644
+index 0000000..3d535e1
+--- /dev/null
++++ b/infra/terraform/cluster/outputs.tf
+@@ -0,0 +1,5 @@
++output "grafana_password" {
++  description = "Usuário admin. Acesso: kubectl -n observability port-forward svc/grafana 3002:3000"
++  value       = random_password.grafana.result
++  sensitive   = true
++}
+diff --git a/infra/terraform/cluster/terraform.tfvars.example b/infra/terraform/cluster/terraform.tfvars.example
+new file mode 100644
+index 0000000..b311d32
+--- /dev/null
++++ b/infra/terraform/cluster/terraform.tfvars.example
+@@ -0,0 +1,3 @@
++kube_context = "meu-cluster"
++repo_url     = "https://github.com/SEU-USUARIO/SEU-REPO.git"
++# tunnel_token: export TF_VAR_tunnel_token="$(terraform -chdir=../cloudflare output -raw tunnel_token)"
+diff --git a/infra/terraform/cluster/variables.tf b/infra/terraform/cluster/variables.tf
+new file mode 100644
+index 0000000..532b626
+--- /dev/null
++++ b/infra/terraform/cluster/variables.tf
+@@ -0,0 +1,47 @@
++variable "kubeconfig" {
++  type    = string
++  default = "~/.kube/config"
++}
++
++variable "kube_context" {
++  description = "Obrigatório, para nunca aplicar no cluster errado"
++  type        = string
++}
++
++variable "repo_url" {
++  description = "URL HTTPS do repositório Git que o Argo CD observa"
++  type        = string
++}
++
++variable "revision" {
++  type    = string
++  default = "main"
++}
++
++variable "repo_token" {
++  description = "Token de leitura, só para repositório privado"
++  type        = string
++  default     = ""
++  sensitive   = true
++}
++
++variable "tunnel_token" {
++  description = "Saída tunnel_token da raiz cloudflare"
++  type        = string
++  sensitive   = true
++}
++
++variable "envoy_gateway_version" {
++  type    = string
++  default = "v1.9.1"
++}
++
++variable "argocd_chart_version" {
++  type    = string
++  default = "10.20.14"
++}
++
++variable "argocd_apps_chart_version" {
++  type    = string
++  default = "2.0.10"
++}
+diff --git a/package.json b/package.json
+index bf73ef5..25e51a2 100644
+--- a/package.json
++++ b/package.json
+@@ -1 +1 @@
+-{"name":"ecommerce","private":true,"type":"module","packageManager":"pnpm@10.28.0","scripts":{"dev":"node scripts/env.mjs && turbo run dev --concurrency=20","test":"vitest run","typecheck":"tsc --noEmit -p tsconfig.json","build":"turbo run build","env:sync":"node scripts/env.mjs"},"devDependencies":{"@temporalio/testing":"^1.28.0","@types/node":"^24.19.5","@types/pg":"^8.23.1","tsx":"^4.23.16","turbo":"^2.11.17","typescript":"^5.9.3","vitest":"^5.1.2"},"dependencies":{"@aws-sdk/client-s3":"^3.1197.0","@fastify/rate-limit":"^11.3.1","@grpc/grpc-js":"^1.14.7","@grpc/proto-loader":"^0.8.1","@nestjs/common":"^12.7.6","@nestjs/core":"^12.7.6","@nestjs/platform-fastify":"^12.7.6","@openfeature/core":"^1.12.0","@openfeature/flagd-provider":"^0.18.1","@openfeature/server-sdk":"^1.23.0","@opentelemetry/api":"^1.10.0","@opentelemetry/api-logs":"^0.223.0","@opentelemetry/core":"^3.2.0","@opentelemetry/instrumentation":"^0.303.0","@opentelemetry/instrumentation-grpc":"^0.303.0","@opentelemetry/instrumentation-http":"^0.303.0","@opentelemetry/instrumentation-ioredis":"^0.75.0","@opentelemetry/instrumentation-kafkajs":"^0.36.0","@opentelemetry/instrumentation-pg":"^0.80.0","@opentelemetry/instrumentation-undici":"^0.37.0","@opentelemetry/sdk-node":"^0.303.0","@shop/contracts":"workspace:*","@shop/platform":"workspace:*","@temporalio/activity":"^1.28.0","@temporalio/client":"^1.28.0","@temporalio/common":"^1.28.0","@temporalio/worker":"^1.28.0","@temporalio/workflow":"^1.28.0","better-auth":"^1.7.32","drizzle-orm":"^0.45.4","fastify":"^5.12.10","ioredis":"^6.2.0","jose":"^6.3.1","kafkajs":"^2.2.4","pg":"^8.23.1","reflect-metadata":"^0.2.2","rxjs":"^7.8.2","zod":"^4.6.7"},"engines":{"node":">=22"}}
+\ No newline at end of file
++{"name":"ecommerce","private":true,"type":"module","packageManager":"pnpm@10.28.0","scripts":{"dev":"node scripts/env.mjs && turbo run dev --concurrency=20","test":"vitest run","typecheck":"tsc --noEmit -p tsconfig.json","build":"turbo run build","env:sync":"node scripts/env.mjs"},"devDependencies":{"@temporalio/testing":"^1.28.0","@types/node":"^24.19.5","@types/pg":"^8.23.1","tsx":"^4.23.16","turbo":"^2.11.17","typescript":"^5.9.3","vitest":"^5.1.2"},"dependencies":{"@aws-sdk/client-s3":"^3.1197.0","@fastify/rate-limit":"^11.3.1","@grpc/grpc-js":"^1.14.7","@grpc/proto-loader":"^0.8.1","@nestjs/common":"^12.7.6","@nestjs/core":"^12.7.6","@nestjs/platform-fastify":"^12.7.6","@openfeature/core":"^1.12.0","@openfeature/flagd-provider":"^0.18.1","@openfeature/server-sdk":"^1.23.0","@opentelemetry/api":"^1.10.0","@opentelemetry/core":"^3.2.0","@opentelemetry/instrumentation":"^0.303.0","@opentelemetry/instrumentation-grpc":"^0.303.0","@opentelemetry/instrumentation-http":"^0.303.0","@opentelemetry/instrumentation-ioredis":"^0.75.0","@opentelemetry/instrumentation-kafkajs":"^0.36.0","@opentelemetry/instrumentation-pg":"^0.80.0","@opentelemetry/instrumentation-undici":"^0.37.0","@opentelemetry/sdk-node":"^0.303.0","@shop/contracts":"workspace:*","@shop/platform":"workspace:*","@temporalio/activity":"^1.28.0","@temporalio/client":"^1.28.0","@temporalio/common":"^1.28.0","@temporalio/worker":"^1.28.0","@temporalio/workflow":"^1.28.0","better-auth":"^1.7.32","drizzle-orm":"^0.45.4","fastify":"^5.12.10","ioredis":"^6.2.0","jose":"^6.3.1","kafkajs":"^2.2.4","pg":"^8.23.1","reflect-metadata":"^0.2.2","rxjs":"^7.8.2","zod":"^4.6.7"},"engines":{"node":">=22"}}
+\ No newline at end of file
+diff --git a/packages/platform/src/flags.ts b/packages/platform/src/flags.ts
+index f761f50..e91665a 100644
+--- a/packages/platform/src/flags.ts
++++ b/packages/platform/src/flags.ts
+@@ -4,13 +4,20 @@
+  * Modo in-process: a avaliação é local e as últimas regras recebidas continuam valendo se o flagd cair.
+  */
+ import { FlagdProvider } from "@openfeature/flagd-provider";
++import { trace } from "@opentelemetry/api";
+ import { OpenFeature } from "@openfeature/server-sdk";
++import { meter } from "./trace.ts";
+ 
+ export function featureFlags() {
+   const host = process.env.FLAGD_HOST;
+   if (host)
+     OpenFeature.setProvider(new FlagdProvider({ host, port: Number(process.env.FLAGD_SYNC_PORT ?? 8015), resolverType: "in-process" }));
+   const client = OpenFeature.getClient();
+-  return (flag: string, fallback: boolean, userId?: string) =>
+-    client.getBooleanValue(flag, fallback, userId ? { targetingKey: userId } : {});
++  return async (flag: string, fallback: boolean, userId?: string) => {
++    const value = await client.getBooleanValue(flag, fallback, userId ? { targetingKey: userId } : {});
++    // no-op sem SDK; o id do usuário não vai para a telemetria
++    meter().createCounter("shop.flags.evaluations", { description: "avaliações de feature flags" }).add(1, { flag, value: String(value) });
++    trace.getActiveSpan()?.setAttribute(`feature_flag.${flag}`, value);
++    return value;
++  };
+ }
+diff --git a/packages/platform/src/telemetry.ts b/packages/platform/src/telemetry.ts
+index add4a1e..dd57e14 100644
+--- a/packages/platform/src/telemetry.ts
++++ b/packages/platform/src/telemetry.ts
+@@ -27,7 +27,8 @@ if (process.env.OTEL_EXPORTER_OTLP_ENDPOINT) {
+   const { IORedisInstrumentation } = await import("@opentelemetry/instrumentation-ioredis");
+   const { KafkaJsInstrumentation } = await import("@opentelemetry/instrumentation-kafkajs");
+   const { GrpcInstrumentation } = await import("@opentelemetry/instrumentation-grpc");
+-  const { logs, SeverityNumber } = await import("@opentelemetry/api-logs");
++  // a API de logs que o NodeSDK registra é a do @opentelemetry/api (o pacote api-logs tem outro registro)
++  const { logs, SeverityNumber } = await import("@opentelemetry/api");
+ 
+   const sdk = new NodeSDK({
+     instrumentations: [
+diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
+index 209b0d8..871a5c0 100644
+--- a/pnpm-lock.yaml
++++ b/pnpm-lock.yaml
+@@ -41,9 +41,6 @@ importers:
+       '@opentelemetry/api':
+         specifier: ^1.10.0
+         version: 1.10.0
+-      '@opentelemetry/api-logs':
+-        specifier: ^0.223.0
+-        version: 0.223.0
+       '@opentelemetry/core':
+         specifier: ^3.2.0
+         version: 3.2.0(@opentelemetry/api@1.10.0)
+diff --git a/scripts/k8s-local.sh b/scripts/k8s-local.sh
+index d983958..981b943 100755
+--- a/scripts/k8s-local.sh
++++ b/scripts/k8s-local.sh
+@@ -17,12 +17,19 @@ done
+ 
+ helm upgrade --install eg oci://docker.io/envoyproxy/gateway-helm --version v1.9.1 \
+   -n envoy-gateway-system --create-namespace --kube-context kind-$CLUSTER --wait
+-kubectl $CTX apply -f infra/k8s/overlays/local/gatewayclass.yaml
++kubectl $CTX apply -f infra/k8s/platform/gatewayclass.yaml
+ kubectl $CTX apply -k infra/k8s/overlays/local
++# observabilidade (mesmas configs do docker compose); a senha do Grafana é local e fixa
++kubectl $CTX create namespace observability --dry-run=client -o yaml | kubectl $CTX apply -f -
++kubectl $CTX -n observability create secret generic grafana-admin --from-literal=password=admin-local \
++  --dry-run=client -o yaml | kubectl $CTX apply -f -
++kubectl $CTX apply -k infra/observability
++kubectl $CTX -n observability wait --for=condition=Available deployment --all --timeout=600s
+ kubectl $CTX -n shop wait --for=condition=Available deployment --all --timeout=600s
+ 
+ SVC=$(kubectl $CTX -n envoy-gateway-system get svc -l gateway.envoyproxy.io/owning-gateway-name=shop -o name)
+ echo "Loja:   http://loja.localhost:8080"
+ echo "Painel: http://painel.localhost:8080"
+ echo "API:    http://api.localhost:8080/v1/products   (Ctrl+C encerra o acesso)"
++echo "Grafana (outro terminal): kubectl $CTX -n observability port-forward svc/grafana 3002:3000   (admin / admin-local)"
+ kubectl $CTX -n envoy-gateway-system port-forward "$SVC" 8080:80
+diff --git a/services/gateway/src/application/flags.ts b/services/gateway/src/application/flags.ts
+index f42cdbb..b2323c1 100644
+--- a/services/gateway/src/application/flags.ts
++++ b/services/gateway/src/application/flags.ts
+@@ -1,2 +1,11 @@
+ /** Porta: responde se uma funcionalidade está ligada (opcionalmente para um usuário). */
+ export type Flags = (flag: string, fallback: boolean, userId?: string) => Promise<boolean>;
++
++/** Flags da loja. Precisam existir em `infra/k8s/base/flags.json` (há um teste). */
++export const FLAGS = ["checkout", "search", "recommendations"] as const;
++export type FlagName = (typeof FLAGS)[number];
++
++/** Estado de todas as flags para um usuário (ou visitante); o frontend usa para esconder o que está desligado. */
++export async function features(flags: Flags, userId?: string) {
++  return Object.fromEntries(await Promise.all(FLAGS.map(async (f) => [f, await flags(f, true, userId)] as const))) as Record<FlagName, boolean>;
++}
+diff --git a/services/gateway/src/main.ts b/services/gateway/src/main.ts
+index e8ed242..d5c984c 100644
+--- a/services/gateway/src/main.ts
++++ b/services/gateway/src/main.ts
+@@ -3,6 +3,7 @@ import rateLimit from "@fastify/rate-limit";
+ import { env, serve } from "@shop/platform";
+ import { featureFlags } from "@shop/platform/flags";
+ import { identitySession } from "./infrastructure/identity-session.ts";
++import { clientIp } from "./presentation/client-ip.ts";
+ import { registerRoutes } from "./presentation/routes.ts";
+ 
+ const url = (name: string, port: number) => env(`${name}_URL`, `http://localhost:${port}`);
+@@ -20,12 +21,14 @@ const authenticate = identitySession(services.identity, internalToken);
+ class App {}
+ 
+ const flags = featureFlags();
++// vazio em desenvolvimento; em produção atrás do Cloudflare: cf-connecting-ip
++const clientIpHeader = process.env.CLIENT_IP_HEADER || undefined;
+ 
+ await serve(App, Number(process.env.PORT ?? 4000), {
+   setup: async (f) => f.register(async (s) => {
+-    await s.register(rateLimit, { max: 120, timeWindow: "1 minute" });
++    await s.register(rateLimit, { max: 120, timeWindow: "1 minute", keyGenerator: (req) => clientIp(req, clientIpHeader) });
+     s.removeAllContentTypeParsers();
+     s.addContentTypeParser("*", { parseAs: "buffer" }, (_r, body, done) => done(null, body));
+-    registerRoutes(s, { services, authenticate, admins, internalToken, flags });
++    registerRoutes(s, { services, authenticate, admins, internalToken, flags, clientIpHeader });
+   }),
+ });
+diff --git a/services/gateway/src/presentation/client-ip.ts b/services/gateway/src/presentation/client-ip.ts
+new file mode 100644
+index 0000000..3916b41
+--- /dev/null
++++ b/services/gateway/src/presentation/client-ip.ts
+@@ -0,0 +1,11 @@
++import { isIP } from "node:net";
++import type { FastifyRequest } from "fastify";
++
++/**
++ * IP real do cliente. `header` (ex.: cf-connecting-ip) só deve ser configurado quando a única entrada
++ * pública é o proxy que o sobrescreve; sem isso, qualquer um forjaria o IP e furaria o limite.
++ */
++export function clientIp(req: FastifyRequest, header?: string): string {
++  const value = header ? req.headers[header.toLowerCase()] : undefined;
++  return typeof value === "string" && isIP(value) ? value : req.ip;
++}
+diff --git a/services/gateway/src/presentation/routes.ts b/services/gateway/src/presentation/routes.ts
+index c9caa1d..90e6029 100644
+--- a/services/gateway/src/presentation/routes.ts
++++ b/services/gateway/src/presentation/routes.ts
+@@ -1,17 +1,18 @@
+ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+ import { authorize, type Access, type Authenticate } from "../application/authorize.ts";
+-import type { Flags } from "../application/flags.ts";
++import { features, type FlagName, type Flags } from "../application/flags.ts";
++import { clientIp } from "./client-ip.ts";
+ 
+ export type Services = Record<"identity" | "catalog" | "cart" | "order" | "payment" | "shipping" | "search" | "inventory" | "recommendation" | "analytics", string>;
+-export type GatewayDeps = { services: Services; authenticate: Authenticate; admins: Set<string>; internalToken: string; flags: Flags };
++export type GatewayDeps = { services: Services; authenticate: Authenticate; admins: Set<string>; internalToken: string; flags: Flags; clientIpHeader?: string };
+ /** Rota que pode ser desligada por flag; `off` é a resposta enquanto estiver desligada. */
+-type Gate = { flag: string; status: number; body: unknown };
++type Gate = { flag: FlagName; status: number; body: unknown };
+ 
+ export function registerRoutes(s: FastifyInstance, deps: GatewayDeps) {
+   const { identity, catalog, cart, order, payment, shipping, search, inventory, recommendation, analytics } = deps.services;
+   const proxy = (base: string, auth: Access, gate?: Gate) => async (req: FastifyRequest, reply: FastifyReply) => {
+       // só repassa cabeçalhos conhecidos: o cliente não consegue forjar x-user-id
+-      const headers: Record<string, string> = { "x-internal-token": deps.internalToken, "x-client-ip": req.ip };
++      const headers: Record<string, string> = { "x-internal-token": deps.internalToken, "x-client-ip": clientIp(req, deps.clientIpHeader) };
+       for (const h of ["content-type", "authorization", "idempotency-key", "stripe-signature", "x-signature", "x-request-id", "origin"]) {
+         const v = req.headers[h];
+         if (typeof v === "string") headers[h] = v;
+@@ -36,6 +37,12 @@ export function registerRoutes(s: FastifyInstance, deps: GatewayDeps) {
+       return reply.status(res.status).send(Buffer.from(await res.arrayBuffer()));
+     };
+ 
++  // token é opcional: serve para regras por usuário; visitante recebe o padrão
++  s.get("/v1/features", async (req, reply) => {
++    const user = req.headers.authorization ? await deps.authenticate(req.headers.authorization) : null;
++    reply.header("cache-control", "no-store");
++    return features(deps.flags, user?.id);
++  });
+   s.post("/api/auth/sign-in/email", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, proxy(identity, false));
+   s.post("/api/auth/sign-up/email", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, proxy(identity, false));
+   s.get("/v1/products", proxy(catalog, false));
+diff --git a/tests/flags.test.ts b/tests/flags.test.ts
+index 10fa19f..4815716 100644
+--- a/tests/flags.test.ts
++++ b/tests/flags.test.ts
+@@ -1,5 +1,8 @@
++import { readFileSync } from "node:fs";
+ import fastify from "fastify";
+ import { afterAll, beforeAll, describe, expect, it } from "vitest";
++import { FLAGS } from "../services/gateway/src/application/flags.ts";
++import { clientIp } from "../services/gateway/src/presentation/client-ip.ts";
+ import { registerRoutes, type Services } from "../services/gateway/src/presentation/routes.ts";
+ 
+ describe("feature flags no gateway", () => {
+@@ -32,7 +35,34 @@ describe("feature flags no gateway", () => {
+     expect([related.statusCode, related.json()]).toEqual([200, []]);
+   });
+ 
++  it("/v1/features informa o estado para o frontend, com o usuário quando há token", async () => {
++    off.clear();
++    off.add("checkout");
++    seen.length = 0;
++    const res = await app.inject({ url: "/v1/features", headers: { authorization: "Bearer x" } });
++    expect(res.json()).toEqual({ checkout: false, search: true, recommendations: true });
++    expect(seen).toContainEqual(["checkout", "u1"]);
++    seen.length = 0;
++    await app.inject("/v1/features");
++    expect(seen).toContainEqual(["checkout", undefined]);
++  });
++
+   it("o webhook de pagamento nunca é bloqueado por flag", async () => {
+     expect((await app.inject({ method: "POST", url: "/v1/webhooks/stripe" })).statusCode).toBe(502);
+   });
+ });
++
++describe("configuração", () => {
++  it("toda flag usada no código existe no flags.json", () => {
++    const file = JSON.parse(readFileSync(new URL("../infra/k8s/base/flags.json", import.meta.url), "utf8"));
++    expect(Object.keys(file.flags).sort()).toEqual([...FLAGS].sort());
++  });
++
++  it("IP do cliente: só confia no cabeçalho quando configurado e válido", () => {
++    const req = (value?: string) => ({ ip: "10.0.0.1", headers: value ? { "cf-connecting-ip": value } : {} }) as never;
++    expect(clientIp(req("203.0.113.7"))).toBe("10.0.0.1");
++    expect(clientIp(req("203.0.113.7"), "CF-Connecting-IP")).toBe("203.0.113.7");
++    expect(clientIp(req("lixo"), "cf-connecting-ip")).toBe("10.0.0.1");
++    expect(clientIp(req(), "cf-connecting-ip")).toBe("10.0.0.1");
++  });
++});

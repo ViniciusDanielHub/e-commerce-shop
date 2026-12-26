@@ -1,0 +1,4 @@
+# Recursos do cluster inteiro (um por cluster, não por ambiente).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [gatewayclass.yaml]

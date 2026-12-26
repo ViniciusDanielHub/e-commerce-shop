@@ -1,0 +1,10 @@
+# Nome fixo e só interno para o Service do Envoy: é o destino do Cloudflare Tunnel.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: shop
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyService: { name: shop-envoy, type: ClusterIP }

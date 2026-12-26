@@ -68,9 +68,70 @@ Os eventos não levam e-mail, CEP nem dados de pagamento. Os testes exigem `CLIC
 para o Docker. O primeiro usuário vira admin colocando o id em `ADMIN_USER_IDS` (`infra/k8s/base/config.yaml`)
 e rodando `kubectl apply -k infra/k8s/overlays/local` seguido de `kubectl -n shop rollout restart deployment gateway`.
 
-`infra/k8s/overlays/production` é um ponto de partida: preencha domínios, imagens e segredos e use
-infraestrutura gerenciada. Falta: NetworkPolicy, autoscaling, TLS interno e limite de requisições por IP real
-(atrás do Gateway e do BFF vários clientes compartilham o mesmo IP).
+## Feature flags
+Regras em `infra/k8s/base/flags.json` (flagd + OpenFeature). Mudou no Git, o Argo CD aplica e o flagd recarrega
+sem reiniciar (o kubelet pode levar cerca de um minuto para atualizar o arquivo no pod).
+
+| flag | desligada |
+|---|---|
+| `checkout` | `POST /v1/orders` responde 503 e o carrinho avisa |
+| `search` | a busca cai para o filtro por nome no catálogo |
+| `recommendations` | a lista de relacionados some |
+
+`GET /v1/features` devolve o estado atual (com token, vale a regra do usuário). Webhooks e rotas do painel nunca
+dependem de flag. Liberar para parte dos usuários, por exemplo 10% sem recomendações:
+
+    "recommendations": { "state": "ENABLED", "variants": { "on": true, "off": false }, "defaultVariant": "on",
+      "targeting": { "fractional": [["off", 10], ["on", 90]] } }
+
+Regra por usuário só vale em chamadas com login; recomendações e busca são públicas, então hoje só `checkout`
+e `/v1/features` recebem o usuário. Para uma flag nova, inclua em `FLAGS` no gateway e no `flags.json`.
+
+## Observabilidade
+OpenTelemetry nos serviços -> Collector -> Tempo (traces), Prometheus (métricas) e Loki (logs), vistos no Grafana.
+O Tempo também gera o mapa de serviços. Os alertas ficam em `infra/observability/alerts.yaml`; **não há
+Alertmanager**, então eles aparecem no Prometheus mas não notificam ninguém.
+
+    docker compose --profile observability up -d     # e OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 no .env
+
+No Kubernetes, `kubectl apply -k infra/observability` usa os mesmos arquivos de configuração.
+
+## Produção: Terraform, Cloudflare e Argo CD
+    visitante -> Cloudflare (DNS, TLS, cache, limite) -> Tunnel -> cloudflared -> Envoy Gateway -> serviços
+    git push -> Argo CD -> cluster
+
+O cluster não precisa de IP público. Você precisa de: um cluster Kubernetes com StorageClass padrão, o domínio
+no Cloudflare, o repositório no GitHub e bancos/Redis/Kafka/OpenSearch/ClickHouse/Temporal gerenciados.
+
+1. Em `infra/k8s/overlays/production`: troque `example.com` (`hosts.yaml`, `config.yaml`), os endereços da
+   infraestrutura e `SEU-USUARIO` (`kustomization.yaml`). Faça commit e push.
+2. Publique a primeira versão: `git tag v1.0.0 && git push origin v1.0.0` (workflow `release`). Espere terminar.
+   Se os pacotes do GHCR forem privados, torne-os públicos ou configure um `imagePullSecret`.
+3. Cloudflare (token com Tunnel, DNS, Zone Settings, Cache Rules, WAF, R2 e Access: edição):
+
+       cd infra/terraform/cloudflare && cp terraform.tfvars.example terraform.tfvars   # preencha
+       export CLOUDFLARE_API_TOKEN=...
+       terraform init && terraform apply
+
+4. Cluster:
+
+       export TF_VAR_tunnel_token="$(terraform output -raw tunnel_token)"
+       cd ../cluster && cp terraform.tfvars.example terraform.tfvars                    # preencha
+       terraform init && terraform apply
+
+5. Segredos da aplicação, fora do Git e do estado do Terraform:
+
+       kubectl -n shop create secret generic shop-secrets --from-env-file=secrets.env
+
+Cuidados:
+- O estado do Terraform guarda o token do túnel e a senha do Grafana: use um backend remoto com acesso restrito.
+- TLS e rulesets valem para a zona inteira. Se ela já tem regras de cache ou de rate limit, importe antes.
+- Depois de mudar o ConfigMap `shop-config`, rode `kubectl -n shop rollout restart deployment`.
+- `CLIENT_IP_HEADER` só é seguro enquanto a única entrada for o túnel. As chamadas feitas pelo servidor do Next
+  (páginas da loja) ainda contam no limite do gateway pelo IP do pod `web`.
+- Painel: preencha `admin_emails` para colocá-lo atrás do Cloudflare Access.
+
+Falta: NetworkPolicy, autoscaling e TLS interno.
 
 ## Frete
 Com `MELHORENVIO_TOKEN`, `MELHORENVIO_CONTACT_EMAIL` e `SHIPPING_ORIGIN_CEP` a cotação é real (Melhor Envio:
@@ -99,15 +160,15 @@ Pix e boleto não estão implementados. As telas de cartão e as APIs reais aind
 
 ## O que ainda NÃO está pronto
 - Kafka, OpenSearch, docker-compose, Stripe e Resend nunca foram executados.
+- Terraform, Argo CD, Cloudflare, os manifests de observabilidade no cluster e o Grafana ainda não foram aplicados de verdade.
 - Upload para Cloudinary, R2 e S3 e estorno no Stripe/Mercado Pago ainda não foram testados com chaves.
 - Reembolso é só total. Imagem antiga não é apagada do armazenamento. Mensagens de erro da API são só em português.
-- Antes de produção: TLS no gRPC, um usuário de banco por serviço, verificação de e-mail,   limite de requisições por IP real do cliente, migrações versionadas, métricas e alertas
-  (`dead_letters` é consultada à mão). Cobrança que falha sempre continua travando a partição, de propósito.
+- Antes de produção: TLS no gRPC, um usuário de banco por serviço, verificação de e-mail,   limite de requisições por IP real do cliente, migrações versionadas, notificação dos alertas. Cobrança que falha sempre continua travando a partição, de propósito.
 - A indexação da busca lê só os primeiros 200 resultados do catálogo (falta paginação).
 - A cotação do Melhor Envio não foi testada com token real; a compra de etiqueta não está integrada.
 - Excluir produto é exclusão lógica: os pedidos antigos continuam íntegros.
 
 ## Falta
-OpenTelemetry/Grafana/Sentry, OpenAPI, PgBouncer,
-app Expo, Terraform, Argo CD, feature flags,
+Sentry, Alertmanager, OpenAPI, PgBouncer,
+app Expo,
 Playwright, Testcontainers, Pact, k6.

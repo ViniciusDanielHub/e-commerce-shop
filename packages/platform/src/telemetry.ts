@@ -27,7 +27,8 @@ if (process.env.OTEL_EXPORTER_OTLP_ENDPOINT) {
   const { IORedisInstrumentation } = await import("@opentelemetry/instrumentation-ioredis");
   const { KafkaJsInstrumentation } = await import("@opentelemetry/instrumentation-kafkajs");
   const { GrpcInstrumentation } = await import("@opentelemetry/instrumentation-grpc");
-  const { logs, SeverityNumber } = await import("@opentelemetry/api-logs");
+  // a API de logs que o NodeSDK registra é a do @opentelemetry/api (o pacote api-logs tem outro registro)
+  const { logs, SeverityNumber } = await import("@opentelemetry/api");
 
   const sdk = new NodeSDK({
     instrumentations: [

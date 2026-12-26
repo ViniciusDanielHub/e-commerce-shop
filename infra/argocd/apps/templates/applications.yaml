@@ -1,0 +1,26 @@
+{{- range $app := list
+  (dict "name" "observability" "path" "infra/observability" "namespace" "observability")
+  (dict "name" "shop" "path" "infra/k8s/overlays/production" "namespace" "shop")
+  (dict "name" "cloudflared" "path" "infra/k8s/cloudflared" "namespace" "cloudflared") }}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: {{ $app.name }}
+  namespace: argocd
+spec:
+  project: shop
+  source:
+    repoURL: {{ $.Values.repoURL | quote }}
+    targetRevision: {{ $.Values.revision | quote }}
+    path: {{ $app.path }}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: {{ $app.namespace }}
+  syncPolicy:
+    automated: { prune: true, selfHeal: true }
+    syncOptions: [ServerSideApply=true]
+    retry:
+      limit: 10
+      backoff: { duration: 15s, factor: 2, maxDuration: 3m }
+{{- end }}
