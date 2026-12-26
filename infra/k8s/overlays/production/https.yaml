@@ -1,0 +1,13 @@
+# O certificado vem do Secret `shop-tls` (crie com cert-manager ou kubectl).
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: shop
+spec:
+  gatewayClassName: envoy
+  listeners:
+    - name: http
+      protocol: HTTPS
+      port: 443
+      tls: { mode: Terminate, certificateRefs: [{ name: shop-tls }] }
+      allowedRoutes: { namespaces: { from: Same } }

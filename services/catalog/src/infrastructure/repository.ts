@@ -1,4 +1,4 @@
-import { and, eq, ilike, inArray, isNull, notInArray, sql } from "drizzle-orm";
+import { and, eq, ilike, inArray, isNull, notInArray, sql, type SQL } from "drizzle-orm";
 import { integer, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
 import { AppError } from "@shop/contracts/errors";
 import { emit, type Db, type Tx } from "@shop/platform";
@@ -48,6 +48,11 @@ const writer = (tx: Tx): CatalogTx => ({
   emit: (type, data) => emit(tx, type, data),
 });
 
+async function findOne(db: Db, match: SQL) {
+  const [p] = await db.select().from(products).where(and(match, isNull(products.deletedAt)));
+  return p && { ...p, variants: await db.select().from(variants).where(and(eq(variants.productId, p.id), isNull(variants.deletedAt))) };
+}
+
 export const catalogRepository = (db: Db): CatalogRepository => ({
   async transaction(work) {
     try {
@@ -68,10 +73,8 @@ export const catalogRepository = (db: Db): CatalogRepository => ({
     }
     return [...map.values()];
   },
-  async findBySlug(slug) {
-    const [p] = await db.select().from(products).where(and(eq(products.slug, slug), isNull(products.deletedAt)));
-    return p && { ...p, variants: await db.select().from(variants).where(and(eq(variants.productId, p.id), isNull(variants.deletedAt))) };
-  },
+  findBySlug: (slug) => findOne(db, eq(products.slug, slug)),
+  findById: (id) => findOne(db, eq(products.id, id)),
   exists: async (id) => (await db.select({ id: products.id }).from(products).where(alive(id))).length > 0,
   activeVariants: (ids) => db.select().from(variants).where(and(inArray(variants.id, ids), isNull(variants.deletedAt))),
 });

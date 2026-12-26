@@ -46,6 +46,11 @@
     "width": "Width (cm)",
     "height": "Height (cm)",
     "length": "Length (cm)",
-    "parcelHint": "Weight and size of the packed product: they set the shipping price."
+    "parcelHint": "Weight and size of the packed product: they set the shipping price.",
+    "analytics": "Analytics",
+    "revenue": "Revenue",
+    "period": "Orders from the last 30 days",
+    "daily": "Sales per day",
+    "topSelling": "Best sellers"
   }
 }

@@ -8,6 +8,7 @@ const url = (name: string, port: number) => env(`${name}_URL`, `http://localhost
 const services = {
   identity: url("IDENTITY", 4001), catalog: url("CATALOG", 4002), cart: url("CART", 4003), order: url("ORDER", 4004),
   inventory: url("INVENTORY", 4005), payment: url("PAYMENT", 4006), shipping: url("SHIPPING", 4007), search: url("SEARCH", 4009),
+  recommendation: url("RECOMMENDATION", 4010), analytics: url("ANALYTICS", 4011),
 };
 // ids (não e-mails: o e-mail ainda não é verificado) de quem pode usar o painel
 const admins = new Set(env("ADMIN_USER_IDS", "").split(",").filter(Boolean));

@@ -1,0 +1,14 @@
+# Preencha com os seus domínios e endereços.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: shop-config
+data:
+  NODE_ENV: production
+  WEB_URL: https://loja.example.com
+  KAFKA_BROKERS: kafka.example.internal:9092
+  REDIS_URL: redis://redis.example.internal:6379
+  OPENSEARCH_URL: http://opensearch.example.internal:9200
+  TEMPORAL_ADDRESS: temporal.example.internal:7233
+  CLICKHOUSE_URL: http://clickhouse.example.internal:8123
+  PAYMENT_PROVIDER: stripe

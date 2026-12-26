@@ -1,0 +1,36 @@
+# Valores não secretos. Segredos ficam no Secret `shop-secrets` (veja overlays/).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: shop-config
+data:
+  ADMIN_USER_IDS: ""
+  ANALYTICS_URL: "http://analytics:4011"
+  AWS_REGION: "us-east-1"
+  CART_URL: "http://cart:4003"
+  CATALOG_GRPC_BIND: "0.0.0.0:50051"
+  CATALOG_GRPC_URL: "catalog:50051"
+  CATALOG_URL: "http://catalog:4002"
+  CLICKHOUSE_DATABASE: "shop"
+  CLICKHOUSE_URL: "http://clickhouse:8123"
+  FRAUD_MAX_AMOUNT_CENTS: "1000000"
+  FRAUD_MAX_ATTEMPTS_HOUR: "10"
+  FRAUD_MAX_DECLINES_DAY: "3"
+  GATEWAY_URL: "http://gateway:4000"
+  IDENTITY_URL: "http://identity:4001"
+  INVENTORY_URL: "http://inventory:4005"
+  KAFKA_BROKERS: "kafka:9092"
+  MAIL_FROM: ""
+  MELHORENVIO_ENV: "sandbox"
+  OPENSEARCH_URL: "http://opensearch:9200"
+  ORDER_TIMEOUT_SECONDS: "900"
+  ORDER_URL: "http://order:4004"
+  PAYMENT_PROVIDER: "fake"
+  PAYMENT_URL: "http://payment:4006"
+  RECOMMENDATION_URL: "http://recommendation:4010"
+  REDIS_URL: "redis://redis:6379"
+  SEARCH_URL: "http://search:4009"
+  SHIPPING_URL: "http://shipping:4007"
+  TEMPORAL_ADDRESS: "temporal:7233"
+  TEMPORAL_NAMESPACE: "default"
+  WEB_URL: "https://loja.example.com"

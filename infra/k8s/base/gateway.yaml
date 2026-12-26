@@ -1,0 +1,46 @@
+# Gateway API: o `Gateway` é a porta de entrada do cluster; o serviço `gateway` é a API da loja.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: shop
+spec:
+  gatewayClassName: envoy
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+      allowedRoutes: { namespaces: { from: Same } }
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: web
+spec:
+  parentRefs: [{ name: shop }]
+  hostnames: [loja.example.com]
+  rules:
+    - backendRefs: [{ name: web, port: 3000 }]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: admin
+spec:
+  parentRefs: [{ name: shop }]
+  hostnames: [painel.example.com]
+  rules:
+    - backendRefs: [{ name: admin, port: 3000 }]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: api
+spec:
+  parentRefs: [{ name: shop }]
+  hostnames: [api.example.com]
+  rules:
+    # só a API pública e os webhooks; /health e rotas internas não são expostos
+    - matches:
+        - path: { type: PathPrefix, value: /v1 }
+        - path: { type: PathPrefix, value: /api/auth }
+      backendRefs: [{ name: gateway, port: 4000 }]

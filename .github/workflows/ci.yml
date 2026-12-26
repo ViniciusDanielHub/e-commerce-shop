@@ -5,10 +5,17 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:17
+        image: pgvector/pgvector:pg17
         env: { POSTGRES_USER: shop, POSTGRES_PASSWORD: shop }
         ports: ["5432:5432"]
         options: --health-cmd "pg_isready -U shop" --health-interval 5s --health-retries 10
+      clickhouse:
+        image: clickhouse/clickhouse-server:26.8
+        env: { CLICKHOUSE_USER: shop, CLICKHOUSE_PASSWORD: shop }
+        ports: ["8123:8123"]
+        options: --health-cmd "clickhouse-client --user shop --password shop -q 'SELECT 1'" --health-interval 5s --health-retries 10
+    env:
+      CLICKHOUSE_TEST_URL: http://localhost:8123
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4

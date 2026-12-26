@@ -39,6 +39,12 @@ export async function getProduct(repo: CatalogRepository, slug: string) {
   return p;
 }
 
+export async function getProductById(repo: CatalogRepository, id: string) {
+  const p = await repo.findById(id);
+  if (!p) throw notFound();
+  return p;
+}
+
 export async function uploadImage(repo: CatalogRepository, storage: Storage | null, id: string, body: unknown) {
   if (!storage) throw new AppError("configure Cloudinary, R2 ou S3 no .env", "unavailable");
   if (!Buffer.isBuffer(body)) throw new AppError("envie o arquivo da imagem", "unsupported");

@@ -50,6 +50,28 @@ Cada serviço segue Clean Architecture em `services/<nome>/src` (só as camadas 
 `tests/architecture.test.ts` falha se uma camada importar o que não deve. Os workflows do Temporal ficam em
 `order/infrastructure/temporal`, porque dependem do SDK.
 
+## Recomendação (pgvector)
+`recommendation` mostra "Você também pode gostar" na página do produto: texto parecido (vetores no pgvector)
+mais o que foi comprado junto. O vetor é calculado localmente, sem API externa; compara palavras, não significado.
+
+## Analytics (ClickHouse)
+A aba Analytics do painel mostra pedidos, receita, vendas por dia e mais vendidos dos últimos 30 dias.
+Os eventos não levam e-mail, CEP nem dados de pagamento. Os testes exigem `CLICKHOUSE_TEST_URL=http://localhost:8123`.
+
+**Se o banco já existia** antes destes serviços, crie o novo sem apagar nada:
+
+    docker compose up -d --wait
+    docker compose exec postgres createdb -U shop recommendation
+
+## Kubernetes
+`./scripts/k8s-local.sh` sobe tudo num cluster kind, com Gateway API (Envoy Gateway). Reserve uns 8 GB de RAM
+para o Docker. O primeiro usuário vira admin colocando o id em `ADMIN_USER_IDS` (`infra/k8s/base/config.yaml`)
+e rodando `kubectl apply -k infra/k8s/overlays/local` seguido de `kubectl -n shop rollout restart deployment gateway`.
+
+`infra/k8s/overlays/production` é um ponto de partida: preencha domínios, imagens e segredos e use
+infraestrutura gerenciada. Falta: NetworkPolicy, autoscaling, TLS interno e limite de requisições por IP real
+(atrás do Gateway e do BFF vários clientes compartilham o mesmo IP).
+
 ## Frete
 Com `MELHORENVIO_TOKEN`, `MELHORENVIO_CONTACT_EMAIL` e `SHIPPING_ORIGIN_CEP` a cotação é real (Melhor Envio:
 Correios, Jadlog e outras). Comece no sandbox (`MELHORENVIO_ENV=sandbox`). Cadastre no painel o peso e as
@@ -87,5 +109,5 @@ Pix e boleto não estão implementados. As telas de cartão e as APIs reais aind
 
 ## Falta
 OpenTelemetry/Grafana/Sentry, OpenAPI, PgBouncer,
-recomendação (pgvector), analytics (ClickHouse), app Expo, Kubernetes, Terraform, Argo CD, feature flags,
+app Expo, Terraform, Argo CD, feature flags,
 Playwright, Testcontainers, Pact, k6.

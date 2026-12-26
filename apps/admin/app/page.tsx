@@ -10,11 +10,12 @@ import { Label } from "@shop/ui/components/label";
 import { LocaleSwitcher } from "@shop/ui/components/locale-switcher";
 import { NativeSelect } from "@shop/ui/components/native-select";
 import { ProductForm, type Product } from "./product-form";
+import { Analytics, type Report } from "./analytics";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@shop/ui/components/tabs";
 
 type Stock = { variantId: string; onHand: number; reserved: number };
 const STATUSES = ["PENDING", "PAID", "CANCELLED", "REFUNDING", "REFUNDED"] as const;
-const TABS = ["products", "shipments", "orders"] as const;
+const TABS = ["products", "shipments", "orders", "analytics"] as const;
 type Order = { id: string; status: (typeof STATUSES)[number]; email: string; totalCents: number; refundFailed: boolean };
 type Shipment = { orderId: string; email: string; cep: string; status: string; service: string | null; trackingCode: string | null };
 
@@ -44,6 +45,7 @@ export default function Admin() {
   const products = useQuery({ queryKey: ["products"], queryFn: () => api<Product[]>("/admin/products"), ...options });
   const stock = useQuery({ queryKey: ["stock"], queryFn: () => api<Stock[]>("/admin/stock"), ...options });
   const shipments = useQuery({ queryKey: ["shipments"], queryFn: () => api<Shipment[]>("/admin/shipments"), ...options });
+  const analytics = useQuery({ queryKey: ["analytics"], queryFn: () => api<Report>("/admin/analytics"), ...options, enabled: tab === "analytics" });
   const run = useMutation({
     mutationFn: (a: { path: string; method: string; body: unknown }) => api(a.path, a.method, a.body),
     onSuccess: () => qc.invalidateQueries(),
@@ -154,6 +156,14 @@ export default function Admin() {
               )}
             </div>
           ))}
+        </TabsContent>
+
+        <TabsContent value="analytics">
+          <Analytics report={analytics.data} error={analytics.error?.message} money={money}
+            variantName={(id) => {
+              for (const p of products.data ?? []) for (const v of p.variants) if (v.id === id) return `${p.name} - ${v.name}`;
+              return id.slice(0, 8);
+            }} />
         </TabsContent>
       </Tabs>
     </>

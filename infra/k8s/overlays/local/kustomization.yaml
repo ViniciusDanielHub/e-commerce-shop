@@ -1,0 +1,37 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: shop
+resources: [namespace.yaml, ../../base, infra.yaml]
+# valores de desenvolvimento, sem nenhum segredo real
+secretGenerator:
+  - name: shop-secrets
+    literals:
+      - DATABASE_URL_IDENTITY=postgres://shop:shop@postgres:5432/identity
+      - DATABASE_URL_CATALOG=postgres://shop:shop@postgres:5432/catalog
+      - DATABASE_URL_ORDER=postgres://shop:shop@postgres:5432/orders
+      - DATABASE_URL_INVENTORY=postgres://shop:shop@postgres:5432/inventory
+      - DATABASE_URL_PAYMENT=postgres://shop:shop@postgres:5432/payment
+      - DATABASE_URL_SHIPPING=postgres://shop:shop@postgres:5432/shipping
+      - DATABASE_URL_NOTIFICATION=postgres://shop:shop@postgres:5432/notification
+      - DATABASE_URL_RECOMMENDATION=postgres://shop:shop@postgres:5432/recommendation
+      - INTERNAL_TOKEN=dev-internal-token
+      - BETTER_AUTH_SECRET=somente-local-troque-em-producao-000000
+      - CLICKHOUSE_USER=shop
+      - CLICKHOUSE_PASSWORD=shop
+patches:
+  - patch: |
+      apiVersion: v1
+      kind: ConfigMap
+      metadata: { name: shop-config }
+      data:
+        NODE_ENV: development
+        WEB_URL: http://loja.localhost:8080
+  - target: { kind: HTTPRoute, name: web }
+    patch: |
+      - { op: replace, path: /spec/hostnames, value: [loja.localhost] }
+  - target: { kind: HTTPRoute, name: admin }
+    patch: |
+      - { op: replace, path: /spec/hostnames, value: [painel.localhost] }
+  - target: { kind: HTTPRoute, name: api }
+    patch: |
+      - { op: replace, path: /spec/hostnames, value: [api.localhost] }

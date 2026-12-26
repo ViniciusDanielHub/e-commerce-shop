@@ -242,6 +242,15 @@ importers:
         specifier: ^4.3.5
         version: 4.3.5
 
+  services/analytics:
+    dependencies:
+      '@shop/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+      '@shop/platform':
+        specifier: workspace:*
+        version: link:../../packages/platform
+
   services/cart:
     dependencies:
       '@shop/contracts':
@@ -306,6 +315,15 @@ importers:
         version: link:../../packages/platform
 
   services/payment:
+    dependencies:
+      '@shop/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+      '@shop/platform':
+        specifier: workspace:*
+        version: link:../../packages/platform
+
+  services/recommendation:
     dependencies:
       '@shop/contracts':
         specifier: workspace:*

@@ -12,7 +12,8 @@
   "product": {
     "option": "Option",
     "add": "Add to cart",
-    "added": "Added"
+    "added": "Added",
+    "related": "You may also like"
   },
   "cart": {
     "loading": "Loading…",

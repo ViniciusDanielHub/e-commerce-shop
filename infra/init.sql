@@ -5,3 +5,4 @@ CREATE DATABASE inventory;
 CREATE DATABASE payment;
 CREATE DATABASE shipping;
 CREATE DATABASE notification;
+CREATE DATABASE recommendation;

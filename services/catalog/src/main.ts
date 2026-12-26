@@ -5,7 +5,7 @@ import { catalogRepository } from "./infrastructure/repository.ts";
 import { SCHEMA } from "./infrastructure/schema.ts";
 import { detectStorage } from "./infrastructure/storage.ts";
 import { startGrpc } from "./presentation/grpc.ts";
-import { AdminProductsController, InternalVariantsController, ProductsController, type CatalogDeps } from "./presentation/http.ts";
+import { AdminProductsController, InternalProductsController, InternalVariantsController, ProductsController, type CatalogDeps } from "./presentation/http.ts";
 
 const MAX_IMAGE = 5 * 1024 * 1024;
 const storage = detectStorage();
@@ -14,7 +14,7 @@ console.log(`imagens: ${storage?.name ?? "nenhum armazenamento configurado"}`);
 const db = await openDb(env("DATABASE_URL_CATALOG", "postgres://shop:shop@localhost:5432/catalog"), SCHEMA);
 const deps: CatalogDeps = { repo: catalogRepository(db), storage };
 
-@Module({ controllers: [ProductsController, AdminProductsController, InternalVariantsController], providers: [{ provide: "DEPS", useValue: deps }] })
+@Module({ controllers: [ProductsController, AdminProductsController, InternalVariantsController, InternalProductsController], providers: [{ provide: "DEPS", useValue: deps }] })
 class App {}
 
 startGrpc(deps.repo, env("CATALOG_GRPC_BIND", "0.0.0.0:50051"));

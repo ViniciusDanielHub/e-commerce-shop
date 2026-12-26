@@ -1,11 +1,11 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { authorize, type Access, type Authenticate } from "../application/authorize.ts";
 
-export type Services = Record<"identity" | "catalog" | "cart" | "order" | "payment" | "shipping" | "search" | "inventory", string>;
+export type Services = Record<"identity" | "catalog" | "cart" | "order" | "payment" | "shipping" | "search" | "inventory" | "recommendation" | "analytics", string>;
 export type GatewayDeps = { services: Services; authenticate: Authenticate; admins: Set<string>; internalToken: string };
 
 export function registerRoutes(s: FastifyInstance, deps: GatewayDeps) {
-  const { identity, catalog, cart, order, payment, shipping, search, inventory } = deps.services;
+  const { identity, catalog, cart, order, payment, shipping, search, inventory, recommendation, analytics } = deps.services;
   const proxy = (base: string, auth: Access) =>async (req: FastifyRequest, reply: FastifyReply) => {
       // só repassa cabeçalhos conhecidos: o cliente não consegue forjar x-user-id
       const headers: Record<string, string> = { "x-internal-token": deps.internalToken, "x-client-ip": req.ip };
@@ -36,6 +36,8 @@ export function registerRoutes(s: FastifyInstance, deps: GatewayDeps) {
   s.post("/api/auth/sign-up/email", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, proxy(identity, false));
   s.get("/v1/products", proxy(catalog, false));
   s.get("/v1/products/:slug", proxy(catalog, false));
+  s.get("/v1/products/:id/recommendations", proxy(recommendation, false));
+  s.get("/v1/admin/analytics", proxy(analytics, "admin"));
   s.get("/v1/cart", proxy(cart, true));
   s.put("/v1/cart/items", proxy(cart, true));
   s.post("/v1/orders", proxy(order, true));

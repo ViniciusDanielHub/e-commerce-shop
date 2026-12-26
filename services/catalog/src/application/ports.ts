@@ -21,6 +21,7 @@ export interface CatalogRepository {
   transaction<T>(work: (tx: CatalogTx) => Promise<T>): Promise<T>;
   search(q: string): Promise<ProductWithVariants[]>;
   findBySlug(slug: string): Promise<ProductWithVariants | undefined>;
+  findById(id: string): Promise<ProductWithVariants | undefined>;
   exists(id: string): Promise<boolean>;
   activeVariants(ids: string[]): Promise<Variant[]>;
 }

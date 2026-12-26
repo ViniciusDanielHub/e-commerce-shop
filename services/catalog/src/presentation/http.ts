@@ -3,7 +3,7 @@ import { Body, Controller, Delete, Get, Inject, Param, Post, Put, Query } from "
 import { z } from "zod";
 import { ProductBody } from "@shop/contracts";
 import type { CatalogRepository, Storage } from "../application/ports.ts";
-import { getProduct, removeProduct, saveProduct, uploadImage } from "../application/products.ts";
+import { getProduct, getProductById, removeProduct, saveProduct, uploadImage } from "../application/products.ts";
 
 export type CatalogDeps = { repo: CatalogRepository; storage: Storage | null };
 
@@ -19,6 +19,12 @@ export class ProductsController {
 export class InternalVariantsController {
   constructor(@Inject("DEPS") private deps: CatalogDeps) {}
   @Get() list(@Query("ids") ids = "") { return this.deps.repo.activeVariants(z.array(z.uuid()).min(1).max(50).parse(ids.split(","))); }
+}
+
+@Controller("internal/products")
+export class InternalProductsController {
+  constructor(@Inject("DEPS") private deps: CatalogDeps) {}
+  @Get(":id") one(@Param("id") id: string) { return getProductById(this.deps.repo, z.uuid().parse(id)); }
 }
 
 @Controller("admin/products")

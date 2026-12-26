@@ -1,0 +1,25 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: shop
+# Banco, Redis, Kafka, OpenSearch, ClickHouse e Temporal: use serviços gerenciados e ajuste os endereços abaixo.
+# O Secret `shop-secrets` é criado fora do Git (veja secrets.example.env).
+resources: [namespace.yaml, ../../base]
+patches:
+  - path: config.yaml
+  - path: https.yaml
+# troque pelo seu registro e pela versão publicada
+images:
+  - { name: shop/gateway, newName: ghcr.io/SEU-USUARIO/shop-gateway, newTag: "1.0.0" }
+  - { name: shop/identity, newName: ghcr.io/SEU-USUARIO/shop-identity, newTag: "1.0.0" }
+  - { name: shop/catalog, newName: ghcr.io/SEU-USUARIO/shop-catalog, newTag: "1.0.0" }
+  - { name: shop/cart, newName: ghcr.io/SEU-USUARIO/shop-cart, newTag: "1.0.0" }
+  - { name: shop/order, newName: ghcr.io/SEU-USUARIO/shop-order, newTag: "1.0.0" }
+  - { name: shop/inventory, newName: ghcr.io/SEU-USUARIO/shop-inventory, newTag: "1.0.0" }
+  - { name: shop/payment, newName: ghcr.io/SEU-USUARIO/shop-payment, newTag: "1.0.0" }
+  - { name: shop/shipping, newName: ghcr.io/SEU-USUARIO/shop-shipping, newTag: "1.0.0" }
+  - { name: shop/notification, newName: ghcr.io/SEU-USUARIO/shop-notification, newTag: "1.0.0" }
+  - { name: shop/search, newName: ghcr.io/SEU-USUARIO/shop-search, newTag: "1.0.0" }
+  - { name: shop/recommendation, newName: ghcr.io/SEU-USUARIO/shop-recommendation, newTag: "1.0.0" }
+  - { name: shop/analytics, newName: ghcr.io/SEU-USUARIO/shop-analytics, newTag: "1.0.0" }
+  - { name: shop/web, newName: ghcr.io/SEU-USUARIO/shop-web, newTag: "1.0.0" }
+  - { name: shop/admin, newName: ghcr.io/SEU-USUARIO/shop-admin, newTag: "1.0.0" }

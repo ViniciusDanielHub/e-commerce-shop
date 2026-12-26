@@ -1,0 +1,603 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway
+  labels: { app: gateway }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: gateway } }
+  template:
+    metadata:
+      labels: { app: gateway }
+    spec:
+      # sem variáveis automáticas de Service (ex.: CATALOG_PORT) no ambiente
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000 }
+      containers:
+        - name: gateway
+          image: shop/gateway:dev
+          ports:
+            - { name: http, containerPort: 4000 }
+          env:
+            - { name: PORT, value: "4000" }
+          envFrom:
+            - configMapRef: { name: shop-config }
+            - secretRef: { name: shop-secrets }
+          startupProbe: { httpGet: { path: /health, port: http }, periodSeconds: 5, failureThreshold: 60 }
+          readinessProbe: { httpGet: { path: /health, port: http }, periodSeconds: 5 }
+          livenessProbe: { httpGet: { path: /health, port: http }, periodSeconds: 20 }
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 768Mi }
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway
+spec:
+  selector: { app: gateway }
+  ports:
+    - { name: http, port: 4000, targetPort: http }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: identity
+  labels: { app: identity }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: identity } }
+  template:
+    metadata:
+      labels: { app: identity }
+    spec:
+      # sem variáveis automáticas de Service (ex.: CATALOG_PORT) no ambiente
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000 }
+      containers:
+        - name: identity
+          image: shop/identity:dev
+          ports:
+            - { name: http, containerPort: 4001 }
+          env:
+            - { name: PORT, value: "4001" }
+          envFrom:
+            - configMapRef: { name: shop-config }
+            - secretRef: { name: shop-secrets }
+          startupProbe: { httpGet: { path: /health, port: http }, periodSeconds: 5, failureThreshold: 60 }
+          readinessProbe: { httpGet: { path: /health, port: http }, periodSeconds: 5 }
+          livenessProbe: { httpGet: { path: /health, port: http }, periodSeconds: 20 }
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 768Mi }
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: identity
+spec:
+  selector: { app: identity }
+  ports:
+    - { name: http, port: 4001, targetPort: http }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: catalog
+  labels: { app: catalog }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: catalog } }
+  template:
+    metadata:
+      labels: { app: catalog }
+    spec:
+      # sem variáveis automáticas de Service (ex.: CATALOG_PORT) no ambiente
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000 }
+      containers:
+        - name: catalog
+          image: shop/catalog:dev
+          ports:
+            - { name: http, containerPort: 4002 }
+            - { name: grpc, containerPort: 50051 }
+          env:
+            - { name: PORT, value: "4002" }
+          envFrom:
+            - configMapRef: { name: shop-config }
+            - secretRef: { name: shop-secrets }
+          startupProbe: { httpGet: { path: /health, port: http }, periodSeconds: 5, failureThreshold: 60 }
+          readinessProbe: { httpGet: { path: /health, port: http }, periodSeconds: 5 }
+          livenessProbe: { httpGet: { path: /health, port: http }, periodSeconds: 20 }
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 768Mi }
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: catalog
+spec:
+  selector: { app: catalog }
+  ports:
+    - { name: http, port: 4002, targetPort: http }
+    - { name: grpc, port: 50051, targetPort: grpc }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cart
+  labels: { app: cart }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: cart } }
+  template:
+    metadata:
+      labels: { app: cart }
+    spec:
+      # sem variáveis automáticas de Service (ex.: CATALOG_PORT) no ambiente
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000 }
+      containers:
+        - name: cart
+          image: shop/cart:dev
+          ports:
+            - { name: http, containerPort: 4003 }
+          env:
+            - { name: PORT, value: "4003" }
+          envFrom:
+            - configMapRef: { name: shop-config }
+            - secretRef: { name: shop-secrets }
+          startupProbe: { httpGet: { path: /health, port: http }, periodSeconds: 5, failureThreshold: 60 }
+          readinessProbe: { httpGet: { path: /health, port: http }, periodSeconds: 5 }
+          livenessProbe: { httpGet: { path: /health, port: http }, periodSeconds: 20 }
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 768Mi }
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cart
+spec:
+  selector: { app: cart }
+  ports:
+    - { name: http, port: 4003, targetPort: http }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: order
+  labels: { app: order }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: order } }
+  template:
+    metadata:
+      labels: { app: order }
+    spec:
+      # sem variáveis automáticas de Service (ex.: CATALOG_PORT) no ambiente
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000 }
+      containers:
+        - name: order
+          image: shop/order:dev
+          ports:
+            - { name: http, containerPort: 4004 }
+          env:
+            - { name: PORT, value: "4004" }
+          envFrom:
+            - configMapRef: { name: shop-config }
+            - secretRef: { name: shop-secrets }
+          startupProbe: { httpGet: { path: /health, port: http }, periodSeconds: 5, failureThreshold: 60 }
+          readinessProbe: { httpGet: { path: /health, port: http }, periodSeconds: 5 }
+          livenessProbe: { httpGet: { path: /health, port: http }, periodSeconds: 20 }
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 768Mi }
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: order
+spec:
+  selector: { app: order }
+  ports:
+    - { name: http, port: 4004, targetPort: http }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inventory
+  labels: { app: inventory }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: inventory } }
+  template:
+    metadata:
+      labels: { app: inventory }
+    spec:
+      # sem variáveis automáticas de Service (ex.: CATALOG_PORT) no ambiente
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000 }
+      containers:
+        - name: inventory
+          image: shop/inventory:dev
+          ports:
+            - { name: http, containerPort: 4005 }
+          env:
+            - { name: PORT, value: "4005" }
+          envFrom:
+            - configMapRef: { name: shop-config }
+            - secretRef: { name: shop-secrets }
+          startupProbe: { httpGet: { path: /health, port: http }, periodSeconds: 5, failureThreshold: 60 }
+          readinessProbe: { httpGet: { path: /health, port: http }, periodSeconds: 5 }
+          livenessProbe: { httpGet: { path: /health, port: http }, periodSeconds: 20 }
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 768Mi }
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: inventory
+spec:
+  selector: { app: inventory }
+  ports:
+    - { name: http, port: 4005, targetPort: http }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: payment
+  labels: { app: payment }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: payment } }
+  template:
+    metadata:
+      labels: { app: payment }
+    spec:
+      # sem variáveis automáticas de Service (ex.: CATALOG_PORT) no ambiente
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000 }
+      containers:
+        - name: payment
+          image: shop/payment:dev
+          ports:
+            - { name: http, containerPort: 4006 }
+          env:
+            - { name: PORT, value: "4006" }
+          envFrom:
+            - configMapRef: { name: shop-config }
+            - secretRef: { name: shop-secrets }
+          startupProbe: { httpGet: { path: /health, port: http }, periodSeconds: 5, failureThreshold: 60 }
+          readinessProbe: { httpGet: { path: /health, port: http }, periodSeconds: 5 }
+          livenessProbe: { httpGet: { path: /health, port: http }, periodSeconds: 20 }
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 768Mi }
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: payment
+spec:
+  selector: { app: payment }
+  ports:
+    - { name: http, port: 4006, targetPort: http }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: shipping
+  labels: { app: shipping }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: shipping } }
+  template:
+    metadata:
+      labels: { app: shipping }
+    spec:
+      # sem variáveis automáticas de Service (ex.: CATALOG_PORT) no ambiente
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000 }
+      containers:
+        - name: shipping
+          image: shop/shipping:dev
+          ports:
+            - { name: http, containerPort: 4007 }
+          env:
+            - { name: PORT, value: "4007" }
+          envFrom:
+            - configMapRef: { name: shop-config }
+            - secretRef: { name: shop-secrets }
+          startupProbe: { httpGet: { path: /health, port: http }, periodSeconds: 5, failureThreshold: 60 }
+          readinessProbe: { httpGet: { path: /health, port: http }, periodSeconds: 5 }
+          livenessProbe: { httpGet: { path: /health, port: http }, periodSeconds: 20 }
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 768Mi }
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: shipping
+spec:
+  selector: { app: shipping }
+  ports:
+    - { name: http, port: 4007, targetPort: http }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: notification
+  labels: { app: notification }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: notification } }
+  template:
+    metadata:
+      labels: { app: notification }
+    spec:
+      # sem variáveis automáticas de Service (ex.: CATALOG_PORT) no ambiente
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000 }
+      containers:
+        - name: notification
+          image: shop/notification:dev
+          ports:
+            - { name: http, containerPort: 4008 }
+          env:
+            - { name: PORT, value: "4008" }
+          envFrom:
+            - configMapRef: { name: shop-config }
+            - secretRef: { name: shop-secrets }
+          startupProbe: { httpGet: { path: /health, port: http }, periodSeconds: 5, failureThreshold: 60 }
+          readinessProbe: { httpGet: { path: /health, port: http }, periodSeconds: 5 }
+          livenessProbe: { httpGet: { path: /health, port: http }, periodSeconds: 20 }
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 768Mi }
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: notification
+spec:
+  selector: { app: notification }
+  ports:
+    - { name: http, port: 4008, targetPort: http }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: search
+  labels: { app: search }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: search } }
+  template:
+    metadata:
+      labels: { app: search }
+    spec:
+      # sem variáveis automáticas de Service (ex.: CATALOG_PORT) no ambiente
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000 }
+      containers:
+        - name: search
+          image: shop/search:dev
+          ports:
+            - { name: http, containerPort: 4009 }
+          env:
+            - { name: PORT, value: "4009" }
+          envFrom:
+            - configMapRef: { name: shop-config }
+            - secretRef: { name: shop-secrets }
+          startupProbe: { httpGet: { path: /health, port: http }, periodSeconds: 5, failureThreshold: 60 }
+          readinessProbe: { httpGet: { path: /health, port: http }, periodSeconds: 5 }
+          livenessProbe: { httpGet: { path: /health, port: http }, periodSeconds: 20 }
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 768Mi }
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: search
+spec:
+  selector: { app: search }
+  ports:
+    - { name: http, port: 4009, targetPort: http }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: recommendation
+  labels: { app: recommendation }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: recommendation } }
+  template:
+    metadata:
+      labels: { app: recommendation }
+    spec:
+      # sem variáveis automáticas de Service (ex.: CATALOG_PORT) no ambiente
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000 }
+      containers:
+        - name: recommendation
+          image: shop/recommendation:dev
+          ports:
+            - { name: http, containerPort: 4010 }
+          env:
+            - { name: PORT, value: "4010" }
+          envFrom:
+            - configMapRef: { name: shop-config }
+            - secretRef: { name: shop-secrets }
+          startupProbe: { httpGet: { path: /health, port: http }, periodSeconds: 5, failureThreshold: 60 }
+          readinessProbe: { httpGet: { path: /health, port: http }, periodSeconds: 5 }
+          livenessProbe: { httpGet: { path: /health, port: http }, periodSeconds: 20 }
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 768Mi }
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: recommendation
+spec:
+  selector: { app: recommendation }
+  ports:
+    - { name: http, port: 4010, targetPort: http }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: analytics
+  labels: { app: analytics }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: analytics } }
+  template:
+    metadata:
+      labels: { app: analytics }
+    spec:
+      # sem variáveis automáticas de Service (ex.: CATALOG_PORT) no ambiente
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000 }
+      containers:
+        - name: analytics
+          image: shop/analytics:dev
+          ports:
+            - { name: http, containerPort: 4011 }
+          env:
+            - { name: PORT, value: "4011" }
+          envFrom:
+            - configMapRef: { name: shop-config }
+            - secretRef: { name: shop-secrets }
+          startupProbe: { httpGet: { path: /health, port: http }, periodSeconds: 5, failureThreshold: 60 }
+          readinessProbe: { httpGet: { path: /health, port: http }, periodSeconds: 5 }
+          livenessProbe: { httpGet: { path: /health, port: http }, periodSeconds: 20 }
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 768Mi }
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: analytics
+spec:
+  selector: { app: analytics }
+  ports:
+    - { name: http, port: 4011, targetPort: http }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  labels: { app: web }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: web } }
+  template:
+    metadata:
+      labels: { app: web }
+    spec:
+      # sem variáveis automáticas de Service (ex.: CATALOG_PORT) no ambiente
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000 }
+      containers:
+        - name: web
+          image: shop/web:dev
+          ports:
+            - { name: http, containerPort: 3000 }
+          env:
+            - { name: PORT, value: "3000" }
+            - { name: NODE_ENV, value: production }
+          envFrom:
+            - configMapRef: { name: shop-config }
+          startupProbe: { tcpSocket: { port: http }, periodSeconds: 5, failureThreshold: 60 }
+          readinessProbe: { tcpSocket: { port: http }, periodSeconds: 5 }
+          livenessProbe: { tcpSocket: { port: http }, periodSeconds: 20 }
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 768Mi }
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+spec:
+  selector: { app: web }
+  ports:
+    - { name: http, port: 3000, targetPort: http }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: admin
+  labels: { app: admin }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: admin } }
+  template:
+    metadata:
+      labels: { app: admin }
+    spec:
+      # sem variáveis automáticas de Service (ex.: CATALOG_PORT) no ambiente
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000 }
+      containers:
+        - name: admin
+          image: shop/admin:dev
+          ports:
+            - { name: http, containerPort: 3000 }
+          env:
+            - { name: PORT, value: "3000" }
+            - { name: NODE_ENV, value: production }
+          envFrom:
+            - configMapRef: { name: shop-config }
+          startupProbe: { tcpSocket: { port: http }, periodSeconds: 5, failureThreshold: 60 }
+          readinessProbe: { tcpSocket: { port: http }, periodSeconds: 5 }
+          livenessProbe: { tcpSocket: { port: http }, periodSeconds: 20 }
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 768Mi }
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: admin
+spec:
+  selector: { app: admin }
+  ports:
+    - { name: http, port: 3000, targetPort: http }

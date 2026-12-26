@@ -46,6 +46,11 @@
     "width": "Largura (cm)",
     "height": "Altura (cm)",
     "length": "Comprimento (cm)",
-    "parcelHint": "Peso e medidas do produto já embalado: definem o valor do frete."
+    "parcelHint": "Peso e medidas do produto já embalado: definem o valor do frete.",
+    "analytics": "Analytics",
+    "revenue": "Receita",
+    "period": "Pedidos dos últimos 30 dias",
+    "daily": "Vendas por dia",
+    "topSelling": "Mais vendidos"
   }
 }
