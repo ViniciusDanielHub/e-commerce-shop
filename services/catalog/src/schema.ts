@@ -1,0 +1,19 @@
+export const SEED_VARIANTS = [
+  "00000000-0000-4000-8000-000000000001",
+  "00000000-0000-4000-8000-000000000002",
+  "00000000-0000-4000-8000-000000000003",
+];
+const [a, b, c] = SEED_VARIANTS;
+
+export const SCHEMA = `
+CREATE TABLE IF NOT EXISTS products (id uuid PRIMARY KEY, slug text UNIQUE NOT NULL, name text NOT NULL, description text NOT NULL);
+CREATE TABLE IF NOT EXISTS variants (id uuid PRIMARY KEY, product_id uuid NOT NULL REFERENCES products, name text NOT NULL,
+  price_cents integer NOT NULL CHECK (price_cents > 0));
+INSERT INTO products VALUES
+ ('10000000-0000-4000-8000-000000000001','camiseta-basica','Camiseta básica','Algodão penteado.'),
+ ('10000000-0000-4000-8000-000000000002','caneca','Caneca de cerâmica','350 ml.') ON CONFLICT DO NOTHING;
+INSERT INTO variants VALUES
+ ('${a}','10000000-0000-4000-8000-000000000001','M',5990),
+ ('${b}','10000000-0000-4000-8000-000000000001','G',5990),
+ ('${c}','10000000-0000-4000-8000-000000000002','Única',3490) ON CONFLICT DO NOTHING;
+`;

@@ -1,0 +1,6 @@
+syntax = "proto3";
+package catalog;
+service Catalog { rpc GetVariants(VariantIds) returns (Variants); }
+message VariantIds { repeated string ids = 1; }
+message Variant { string id = 1; string name = 2; int32 price_cents = 3; }
+message Variants { repeated Variant variants = 1; }

@@ -1,0 +1,15 @@
+# Só a infraestrutura; os serviços rodam com `pnpm dev`.
+services:
+  postgres:
+    image: postgres:17
+    environment: { POSTGRES_USER: shop, POSTGRES_PASSWORD: shop }
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: ["./infra/init.sql:/docker-entrypoint-initdb.d/init.sql:ro", "pg:/var/lib/postgresql/data"]
+    healthcheck: { test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "shop"], interval: 3s, retries: 20 }
+  redis:
+    image: valkey/valkey:8
+    ports: ["127.0.0.1:6379:6379"]
+  kafka:
+    image: apache/kafka:3.9.1
+    ports: ["127.0.0.1:9092:9092"]
+volumes: { pg: {} }
