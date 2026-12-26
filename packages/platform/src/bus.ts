@@ -83,7 +83,7 @@ export async function flushOutbox(db: Db, bus: Bus): Promise<number> {
       WHERE published_at IS NULL ORDER BY seq LIMIT 100`);
     for (const r of rows as any[]) {
       await bus.publish(r.key, { id: r.id, type: r.type, data: r.data });
-      await tx.execute(sql`UPDATE outbox SET published_at = now() WHERE seq = ${r.seq}`);
+      await tx.execute(sql`UPDATE outbox SET published_at = now(), data = data - 'paymentToken' - 'card' WHERE seq = ${r.seq}`);
     }
     return rows.length;
   });

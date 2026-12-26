@@ -1,11 +1,49 @@
 import "reflect-metadata";
-import { BadRequestException, Controller, Headers, HttpCode, Inject, Module, Post, Req, type RawBodyRequest } from "@nestjs/common";
+import { BadRequestException, Controller, Get, Headers, HttpCode, Inject, Module, NotFoundException, Param, Post, Query, Req, type RawBodyRequest } from "@nestjs/common";
+import { sql } from "drizzle-orm";
+import { z } from "zod";
 import { consume, env, kafkaBus, openDb, serve, startRelay, type Db } from "@shop/platform";
 import { applyWebhook, handlers, SCHEMA } from "./domain.ts";
-import { fakeProvider, stripeCancel, stripeProvider, verifySignature } from "./provider.ts";
+import {
+  fakeProvider, mercadoPagoCancel, mercadoPagoGet, mercadoPagoProvider, stripeCancel, stripeProvider,
+  verifyMercadoPago, verifySignature,
+} from "./provider.ts";
 
-const secret = env("STRIPE_WEBHOOK_SECRET", "whsec_dev");
-const useFake = env("PAYMENT_PROVIDER", "fake") === "fake";
+const name = z.enum(["fake", "stripe", "mercadopago"]).parse(env("PAYMENT_PROVIDER", "fake"));
+const setup = {
+  fake: () => ({ publicKey: "", charge: fakeProvider, cancel: undefined }),
+  stripe: () => {
+    const key = env("STRIPE_SECRET_KEY");
+    return { publicKey: env("STRIPE_PUBLISHABLE_KEY"), charge: stripeProvider(key), cancel: stripeCancel(key) };
+  },
+  mercadopago: () => {
+    const key = env("MP_ACCESS_TOKEN");
+    return { publicKey: env("MP_PUBLIC_KEY"), charge: mercadoPagoProvider(key, process.env.MP_NOTIFICATION_URL || undefined), cancel: mercadoPagoCancel(key) };
+  },
+}[name]();
+const limits = {
+  maxAmountCents: Number(env("FRAUD_MAX_AMOUNT_CENTS", "1000000")),
+  maxAttemptsPerHour: Number(env("FRAUD_MAX_ATTEMPTS_HOUR", "10")),
+  maxDeclinesPerDay: Number(env("FRAUD_MAX_DECLINES_DAY", "3")),
+};
+
+@Controller("payments")
+class Payments {
+  constructor(@Inject("DB") private db: Db) {}
+
+  @Get("config")
+  config() {
+    return { provider: name, publicKey: setup.publicKey };
+  }
+
+  @Get(":orderId")
+  async one(@Headers("x-user-id") user: string, @Param("orderId") id: string) {
+    const { rows } = await this.db.execute(sql`SELECT status, client_secret AS "clientSecret" FROM payments
+      WHERE order_id = ${z.uuid().parse(id)} AND user_id = ${user}`);
+    if (!rows[0]) throw new NotFoundException("pagamento não encontrado");
+    return rows[0];
+  }
+}
 
 @Controller("webhooks")
 class Webhooks {
@@ -14,11 +52,24 @@ class Webhooks {
   @Post("stripe") @HttpCode(200)
   async stripe(@Req() req: RawBodyRequest<unknown>, @Headers("stripe-signature") sig = "") {
     const raw = req.rawBody?.toString() ?? "";
-    if (!verifySignature(raw, sig, secret)) throw new BadRequestException("assinatura inválida");
+    if (name !== "stripe" || !verifySignature(raw, sig, env("STRIPE_WEBHOOK_SECRET"))) throw new BadRequestException("assinatura inválida");
     const ev = JSON.parse(raw);
     const status = ev.type === "payment_intent.succeeded" ? "succeeded"
       : ev.type === "payment_intent.payment_failed" || ev.type === "payment_intent.canceled" ? "failed" : null;
     if (status) await applyWebhook(this.db, ev.id, ev.data.object.id, status);
+    return { received: true };
+  }
+
+  @Post("mercadopago") @HttpCode(200)
+  async mercadopago(@Query("data.id") id = "", @Query("type") type = "",
+    @Headers("x-signature") sig = "", @Headers("x-request-id") requestId = "") {
+    if (name !== "mercadopago" || !verifyMercadoPago(String(id), requestId, sig, env("MP_WEBHOOK_SECRET")))
+      throw new BadRequestException("assinatura inválida");
+    if (type === "payment") {
+      // o aviso não é a verdade: o estado é consultado na API
+      const status = await mercadoPagoGet(env("MP_ACCESS_TOKEN"), String(id));
+      if (status !== "pending") await applyWebhook(this.db, `mp_${id}_${status}`, String(id), status);
+    }
     return { received: true };
   }
 }
@@ -26,10 +77,9 @@ class Webhooks {
 const db = await openDb(env("DATABASE_URL_PAYMENT", "postgres://shop:shop@localhost:5432/payment"), SCHEMA);
 const bus = await kafkaBus(env("KAFKA_BROKERS", "localhost:9092"));
 
-@Module({ controllers: [Webhooks], providers: [{ provide: "DB", useValue: db }] })
+@Module({ controllers: [Payments, Webhooks], providers: [{ provide: "DB", useValue: db }] })
 class App {}
 
-await consume(bus, "payment", db, useFake ? handlers(fakeProvider)
-  : handlers(stripeProvider(env("STRIPE_SECRET_KEY")), stripeCancel(env("STRIPE_SECRET_KEY"))), Infinity);
+await consume(bus, "payment", db, handlers(setup.charge, setup.cancel, limits), Infinity);
 startRelay(db, bus);
-await serve(App, Number(process.env.PORT ?? 4006), { internal: true, open: ["/webhooks/stripe"] });
+await serve(App, Number(process.env.PORT ?? 4006), { internal: true, open: ["/webhooks/stripe", "/webhooks/mercadopago"] });

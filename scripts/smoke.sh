@@ -16,6 +16,6 @@ buy() {
   done
   echo "$out"
 }
-buy pm_card_visa | grep '"status":"PAID"'
+buy aprovar | grep '"status":"PAID"'
 buy recusar | grep '"status":"CANCELLED"'
 echo "OK"

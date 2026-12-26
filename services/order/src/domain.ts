@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import { integer, jsonb, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
 import { emit, type Db, type Handlers, type Tx } from "@shop/platform";
-import type { Item } from "@shop/contracts";
+import type { Card, Item } from "@shop/contracts";
 
 export const SCHEMA = `
 CREATE TABLE IF NOT EXISTS orders (id uuid PRIMARY KEY, user_id text NOT NULL, idempotency_key text NOT NULL,
@@ -27,10 +27,10 @@ export class CheckoutError extends Error {
   constructor(message: string, public statusCode: number) { super(message); }
 }
 
-export type Checkout = { userId: string; email: string; key: string; items: Item[]; paymentToken: string; cep: string };
+export type Checkout = { userId: string; email: string; key: string; items: Item[]; paymentToken: string; cep: string; card?: Card };
 
 export async function createOrder(db: Db, prices: Prices, quote: Quote, c: Checkout) {
-  const { userId, email, key, items, paymentToken, cep } = c;
+  const { userId, email, key, items, paymentToken, cep, card } = c;
   const sorted = [...items].sort((a, b) => a.variantId.localeCompare(b.variantId));
   const requestHash = createHash("sha256").update(JSON.stringify([cep, sorted.map((i) => [i.variantId, i.quantity])])).digest("hex");
   const price = await prices(sorted.map((i) => i.variantId)); // o preço nunca vem do cliente
@@ -48,7 +48,7 @@ export async function createOrder(db: Db, prices: Prices, quote: Quote, c: Check
       .onConflictDoNothing().returning();
     if (created) {
       // outbox: pedido e evento na mesma transação
-      await emit(tx, "order.created", { orderId: created.id, userId, email, cep, items: sorted, totalCents, paymentToken });
+      await emit(tx, "order.created", { orderId: created.id, userId, email, cep, items: sorted, totalCents, paymentToken, card });
       return view(created);
     }
     // clique duplo: devolve o pedido que já existe

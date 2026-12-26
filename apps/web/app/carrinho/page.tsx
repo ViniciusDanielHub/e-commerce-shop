@@ -3,18 +3,19 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { api, money, type CartItem, type Order, type Product } from "@/lib/api";
+import { PaymentForm, type Config, type Payment } from "./payment";
 
 export default function Cart() {
   const router = useRouter();
   const qc = useQueryClient();
-  const [token, setToken] = useState("pm_card_visa");
+  const config = useQuery({ queryKey: ["payment-config"], queryFn: () => api<Config>("/payments/config") });
   const [cep, setCep] = useState("");
   const cart = useQuery({ queryKey: ["cart"], queryFn: () => api<CartItem[]>("/cart") });
   const products = useQuery({ queryKey: ["products"], queryFn: () => api<Product[]>("/products") });
   const byId = new Map(products.data?.flatMap((p) => p.variants.map((v) => [v.id, { ...v, product: p.name }] as const)));
   const items = cart.data ?? [];
   // mesma tentativa de compra = mesma chave (clique duplo não duplica o pedido)
-  const signature = JSON.stringify([items, token, cep]);
+  const signature = JSON.stringify([items, cep]);
   const units = items.reduce((n, i) => n + i.quantity, 0);
   const quote = useQuery({
     queryKey: ["quote", cep, units], enabled: cep.length === 8 && units > 0,
@@ -27,9 +28,11 @@ export default function Cart() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ["cart"] }),
   });
   const checkout = useMutation({
-    mutationFn: () => api<Order>("/orders", { method: "POST", headers: { "idempotency-key": key }, body: JSON.stringify({ items, paymentToken: token, cep }) }),
+    mutationFn: (p: Payment) => api<Order>("/orders", { method: "POST", headers: { "idempotency-key": key }, body: JSON.stringify({ items, cep, ...p }) }),
     onSuccess: (o) => router.push(`/pedidos/${o.id}`),
   });
+
+  const itemsCents = items.reduce((n, i) => n + (byId.get(i.variantId)?.priceCents ?? 0) * i.quantity, 0);
 
   if (cart.isPending) return <p>Carregando…</p>;
   if (!items.length) return <p>Seu carrinho está vazio.</p>;
@@ -47,13 +50,13 @@ export default function Cart() {
         <input inputMode="numeric" maxLength={8} value={cep} onChange={(e) => setCep(e.target.value.replace(/\D/g, ""))} />
       </label>
       {quote.data && <p>Frete: {money(quote.data.priceCents)} ({quote.data.days} dias úteis)</p>}
-      <label className="block">Pagamento (ambiente de teste){" "}
-        <select value={token} onChange={(e) => setToken(e.target.value)}>
-          <option value="pm_card_visa">Cartão aprovado</option>
-          <option value="recusar">Cartão recusado</option>
-        </select>
-      </label>
-      <button className="primary" disabled={checkout.isPending || !quote.data} onClick={() => checkout.mutate()}>Finalizar compra</button>
+      {quote.data && config.data && products.data ? (
+        <>
+          <p className="font-semibold">Total: {money(itemsCents + quote.data.priceCents)}</p>
+          <PaymentForm config={config.data} amountCents={itemsCents + quote.data.priceCents}
+            busy={checkout.isPending} onPay={(p) => checkout.mutateAsync(p).catch(() => {})} />
+        </>
+      ) : <p>Informe o CEP para pagar.</p>}
       <p role="alert">{checkout.error?.message}</p>
     </div>
   );

@@ -6,10 +6,18 @@ export const CATALOG_PROTO = fileURLToPath(new URL("../proto/catalog.proto", imp
 export const Item = z.object({ variantId: z.uuid(), quantity: z.int().min(1).max(99) });
 export type Item = z.infer<typeof Item>;
 
+/** Dados que o Mercado Pago pede além do token. Número e CVV nunca passam pelo nosso servidor. */
+export const Card = z.object({
+  method: z.string().max(40), installments: z.int().min(1).max(12), issuerId: z.string().max(20).optional(),
+  docType: z.string().max(10).optional(), docNumber: z.string().max(20).optional(),
+});
+export type Card = z.infer<typeof Card>;
+
 export const CheckoutBody = z.object({
   items: z.array(Item).min(1).max(50)
     .refine((i) => new Set(i.map((x) => x.variantId)).size === i.length, "item repetido"),
   paymentToken: z.string().min(1).max(200),
+  card: Card.optional(),
   cep: z.string().regex(/^\d{8}$/, "CEP com 8 dígitos"),
 });
 
@@ -24,7 +32,7 @@ export const ProductBody = z.object({
 export const TOPIC = "commerce.events";
 
 export type EventMap = {
-  "order.created": { orderId: string; userId: string; email: string; cep: string; items: Item[]; totalCents: number; paymentToken: string };
+  "order.created": { orderId: string; userId: string; email: string; cep: string; items: Item[]; totalCents: number; paymentToken: string; card?: Card };
   "order.paid": { orderId: string; userId: string; email: string };
   "order.cancelled": { orderId: string; userId: string; email: string };
   "order.expire_requested": { orderId: string };

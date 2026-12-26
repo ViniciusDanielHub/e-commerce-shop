@@ -1,14 +1,14 @@
 import { createHmac, randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import pg from "pg";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { TOPIC, type Event } from "@shop/contracts";
 import { consume, flushOutbox, openDb, type Bus, type Db } from "@shop/platform";
 import * as order from "../services/order/src/domain.ts";
 import * as inventory from "../services/inventory/src/domain.ts";
 import * as payment from "../services/payment/src/domain.ts";
 import * as shipping from "../services/shipping/src/domain.ts";
-import { fakeProvider, verifySignature, type Provider } from "../services/payment/src/provider.ts";
+import { fakeProvider, mercadoPagoProvider, stripeProvider, verifyMercadoPago, verifySignature, type Provider } from "../services/payment/src/provider.ts";
 
 const ADMIN = process.env.TEST_DATABASE_URL ?? "postgres://shop:shop@localhost:5432/postgres";
 const [M, LAST] = ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"];
@@ -137,5 +137,42 @@ describe("saga do checkout", () => {
 
   it("frete em centavos cresce com a quantidade", () => {
     expect(shipping.quote("01001000", 3).priceCents).toBe(1900);
+  });
+
+  it("antifraude bloqueia sem chamar o provedor", async () => {
+    let called = 0;
+    const h = payment.handlers(async (i) => { called++; return fakeProvider(i); }, undefined,
+      { maxAmountCents: 10_000, maxAttemptsPerHour: 2, maxDeclinesPerDay: 3 });
+    const attempt = async (totalCents: number, userId: string) => {
+      const orderId = randomUUID();
+      await pdb.transaction(async (tx) => {
+        await h["order.created"]!(tx, { orderId, userId, email: "f@x.com", cep: "01001000", items: [], totalCents, paymentToken: "ok" });
+        await h["stock.reserved"]!(tx, { orderId });
+      });
+      return (await pdb.execute(sql`SELECT status, token, decline_reason FROM payments WHERE order_id = ${orderId}`)).rows[0]!;
+    };
+    expect((await attempt(20_000, "rico")).status).toBe("failed");
+    expect(called).toBe(0);
+    for (const n of [1, 2]) expect((await attempt(100, "rapido")).status, `tentativa ${n}`).toBe("succeeded");
+    expect(await attempt(100, "rapido")).toMatchObject({ status: "failed", token: null, decline_reason: "antifraude: muitas tentativas" });
+    expect(called).toBe(2);
+  });
+
+  it("Stripe e Mercado Pago: estados, 3-D Secure e assinatura", async () => {
+    const reply = (status: number, body: object) => vi.stubGlobal("fetch", async () => new Response(JSON.stringify(body), { status }));
+    const input = { orderId: "o1", amountCents: 7490, token: "t", email: "a@x.com" };
+    reply(200, { id: "pi_1", status: "requires_action", client_secret: "sec" });
+    expect(await stripeProvider("k")(input)).toEqual({ status: "pending", ref: "pi_1", clientSecret: "sec" });
+    reply(400, { error: {} });
+    expect((await stripeProvider("k")(input)).status).toBe("failed");
+    reply(201, { id: 123, status: "approved" });
+    expect(await mercadoPagoProvider("k")(input)).toEqual({ status: "succeeded", ref: "123" });
+    reply(500, {});
+    await expect(mercadoPagoProvider("k")(input)).rejects.toThrow();
+    vi.unstubAllGlobals();
+
+    const v1 = createHmac("sha256", "s").update("id:123;request-id:r;ts:1;").digest("hex");
+    expect(verifyMercadoPago("123", "r", `ts=1,v1=${v1}`, "s")).toBe(true);
+    expect(verifyMercadoPago("124", "r", `ts=1,v1=${v1}`, "s")).toBe(false);
   });
 });

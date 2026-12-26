@@ -28,7 +28,7 @@ function proxy(base: string, auth: boolean | "admin") {
   return async (req: FastifyRequest, reply: FastifyReply) => {
     // só repassa cabeçalhos conhecidos: o cliente não consegue forjar x-user-id
     const headers: Record<string, string> = { "x-internal-token": internal, "x-client-ip": req.ip };
-    for (const h of ["content-type", "authorization", "idempotency-key", "stripe-signature", "origin"]) {
+    for (const h of ["content-type", "authorization", "idempotency-key", "stripe-signature", "x-signature", "x-request-id", "origin"]) {
       const v = req.headers[h];
       if (typeof v === "string") headers[h] = v;
     }
@@ -81,5 +81,8 @@ await serve(App, Number(process.env.PORT ?? 4000), {
   s.get("/v1/admin/shipments", proxy(shipping, "admin"));
   s.post("/v1/admin/shipments/:id/ship", proxy(shipping, "admin"));
   s.post("/v1/webhooks/stripe", proxy(payment, false));
+  s.post("/v1/webhooks/mercadopago", proxy(payment, false));
+  s.get("/v1/payments/config", proxy(payment, false));
+  s.get("/v1/payments/:orderId", proxy(payment, true));
   }),
 });
