@@ -2,11 +2,11 @@ import "reflect-metadata";
 import grpc from "@grpc/grpc-js";
 import loader from "@grpc/proto-loader";
 import { Body, Controller, Get, Headers, Inject, Module, NotFoundException, Param, Post } from "@nestjs/common";
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { CATALOG_PROTO, CheckoutBody } from "@shop/contracts";
 import { consume, env, kafkaBus, openDb, serve, startRelay, type Db } from "@shop/platform";
-import { createOrder, handlers, orders, SCHEMA, view, type Prices } from "./domain.ts";
+import { createOrder, handlers, orders, requestExpirations, SCHEMA, view, type Prices, type Quote } from "./domain.ts";
 
 const proto = grpc.loadPackageDefinition(loader.loadSync(CATALOG_PROTO, { keepCase: true })) as any;
 const catalog = new proto.catalog.Catalog(env("CATALOG_GRPC_URL", "localhost:50051"), grpc.credentials.createInsecure());
@@ -14,14 +14,34 @@ const prices: Prices = (ids) =>
   new Promise((ok, fail) => catalog.GetVariants({ ids }, { deadline: Date.now() + 3000 }, (e: Error | null, r: any) =>
     e ? fail(e) : ok(new Map((r.variants ?? []).map((v: any) => [v.id, v.price_cents])))));
 
+const quote: Quote = async (cep, units) => {
+  const res = await fetch(`${env("SHIPPING_URL", "http://localhost:4007")}/shipping/quote?cep=${cep}&units=${units}`, {
+    headers: { "x-internal-token": env("INTERNAL_TOKEN", "dev-internal-token") }, signal: AbortSignal.timeout(3000),
+  });
+  if (!res.ok) throw new Error(`frete ${res.status}`);
+  return ((await res.json()) as { priceCents: number }).priceCents;
+};
+
+@Controller("admin/orders")
+class AdminOrders {
+  constructor(@Inject("DB") private db: Db) {}
+  @Get()
+  async list() {
+    const rows = await this.db.select().from(orders).orderBy(desc(orders.createdAt)).limit(100);
+    return rows.map((o) => ({ ...view(o), email: o.email, createdAt: o.createdAt }));
+  }
+}
+
 @Controller("orders")
 class Orders {
   constructor(@Inject("DB") private db: Db) {}
 
   @Post()
-  create(@Headers("x-user-id") user: string, @Headers("idempotency-key") key: string, @Body() body: unknown) {
-    const { items, paymentToken } = CheckoutBody.parse(body);
-    return createOrder(this.db, prices, z.string().min(1).parse(user), z.string().min(8).max(100).parse(key), items, paymentToken);
+  create(@Headers("x-user-id") user: string, @Headers("x-user-email") email: string, @Headers("idempotency-key") key: string, @Body() body: unknown) {
+    return createOrder(this.db, prices, quote, {
+      ...CheckoutBody.parse(body), userId: z.string().min(1).parse(user), email: z.email().parse(email),
+      key: z.string().min(8).max(100).parse(key),
+    });
   }
 
   @Get(":id")
@@ -35,9 +55,11 @@ class Orders {
 const db = await openDb(env("DATABASE_URL_ORDER", "postgres://shop:shop@localhost:5432/orders"), SCHEMA);
 const bus = await kafkaBus(env("KAFKA_BROKERS", "localhost:9092"));
 
-@Module({ controllers: [Orders], providers: [{ provide: "DB", useValue: db }] })
+@Module({ controllers: [Orders, AdminOrders], providers: [{ provide: "DB", useValue: db }] })
 class App {}
 
 await consume(bus, "order", db, handlers);
 startRelay(db, bus);
+const timeout = Number(env("ORDER_TIMEOUT_SECONDS", "900"));
+setInterval(() => requestExpirations(db, timeout).catch((e) => console.error("expiração", e)), 30_000);
 await serve(App, Number(process.env.PORT ?? 4004), { internal: true });

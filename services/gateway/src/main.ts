@@ -6,21 +6,25 @@ import { env, serve } from "@shop/platform";
 
 const url = (name: string, port: number) => env(`${name}_URL`, `http://localhost:${port}`);
 const identity = url("IDENTITY", 4001), catalog = url("CATALOG", 4002), cart = url("CART", 4003),
-  order = url("ORDER", 4004), payment = url("PAYMENT", 4006);
+  order = url("ORDER", 4004), payment = url("PAYMENT", 4006),
+  shipping = url("SHIPPING", 4007), search = url("SEARCH", 4009), inventory = url("INVENTORY", 4005);
+// ids (não e-mails: o e-mail ainda não é verificado) de quem pode usar o painel
+const admins = new Set(env("ADMIN_USER_IDS", "").split(",").filter(Boolean));
 const internal = env("INTERNAL_TOKEN", "dev-internal-token");
 const jwks = createRemoteJWKSet(new URL(`${identity}/api/auth/jwks`), { headers: { "x-internal-token": internal } });
 
-async function userId(req: FastifyRequest): Promise<string | null> {
+async function user(req: FastifyRequest): Promise<{ id: string; email: string } | null> {
   const session = req.headers.authorization;
   if (!session) return null;
   // troca o token de sessão por um JWT curto e valida a assinatura
   const res = await fetch(`${identity}/api/auth/token`, { headers: { authorization: session, "x-internal-token": internal } });
   if (!res.ok) return null;
   const { token } = (await res.json()) as { token: string };
-  return (await jwtVerify(token, jwks)).payload.sub ?? null;
+  const { sub, email } = (await jwtVerify(token, jwks)).payload;
+  return sub ? { id: sub, email: String(email) } : null;
 }
 
-function proxy(base: string, auth: boolean) {
+function proxy(base: string, auth: boolean | "admin") {
   return async (req: FastifyRequest, reply: FastifyReply) => {
     // só repassa cabeçalhos conhecidos: o cliente não consegue forjar x-user-id
     const headers: Record<string, string> = { "x-internal-token": internal, "x-client-ip": req.ip };
@@ -29,13 +33,16 @@ function proxy(base: string, auth: boolean) {
       if (typeof v === "string") headers[h] = v;
     }
     if (auth) {
-      const id = await userId(req);
-      if (!id) return reply.status(401).send({ message: "faça login" });
-      headers["x-user-id"] = id;
+      const u = await user(req);
+      if (!u) return reply.status(401).send({ message: "faça login" });
+      if (auth === "admin" && !admins.has(u.id))
+        return reply.status(403).send({ message: `sem permissão. Para liberar, inclua ${u.id} em ADMIN_USER_IDS` });
+      headers["x-user-id"] = u.id;
+      headers["x-user-email"] = u.email;
     }
     let res: Response;
     try {
-      res = await fetch(base + req.url.replace(/^\/v1/, ""), {
+      res = await fetch(base + (req.method === "GET" && req.url === "/v1/admin/products" ? "/products" : req.url.replace(/^\/v1/, "")), {
       method: req.method, headers, redirect: "manual", signal: AbortSignal.timeout(10_000),
       body: req.method === "GET" || req.method === "HEAD" ? undefined : new Uint8Array((req.body as Buffer | undefined) ?? []),
       });
@@ -63,6 +70,16 @@ await serve(App, Number(process.env.PORT ?? 4000), {
   s.put("/v1/cart/items", proxy(cart, true));
   s.post("/v1/orders", proxy(order, true));
   s.get("/v1/orders/:id", proxy(order, true));
+  s.get("/v1/shipping/quote", proxy(shipping, false));
+  s.get("/v1/search", proxy(search, false));
+  s.get("/v1/admin/products", proxy(catalog, "admin"));
+  s.post("/v1/admin/products", proxy(catalog, "admin"));
+  s.put("/v1/admin/products/:id", proxy(catalog, "admin"));
+  s.get("/v1/admin/stock", proxy(inventory, "admin"));
+  s.put("/v1/admin/stock/:id", proxy(inventory, "admin"));
+  s.get("/v1/admin/orders", proxy(order, "admin"));
+  s.get("/v1/admin/shipments", proxy(shipping, "admin"));
+  s.post("/v1/admin/shipments/:id/ship", proxy(shipping, "admin"));
   s.post("/v1/webhooks/stripe", proxy(payment, false));
   }),
 });

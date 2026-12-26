@@ -12,4 +12,8 @@ services:
   kafka:
     image: apache/kafka:3.9.1
     ports: ["127.0.0.1:9092:9092"]
+  opensearch:
+    image: opensearchproject/opensearch:2.19.1
+    environment: { discovery.type: single-node, DISABLE_SECURITY_PLUGIN: "true", DISABLE_INSTALL_DEMO_CONFIG: "true", OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m" }
+    ports: ["127.0.0.1:9200:9200"]
 volumes: { pg: {} }

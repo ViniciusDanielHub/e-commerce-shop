@@ -7,6 +7,7 @@ import { consume, flushOutbox, openDb, type Bus, type Db } from "@shop/platform"
 import * as order from "../services/order/src/domain.ts";
 import * as inventory from "../services/inventory/src/domain.ts";
 import * as payment from "../services/payment/src/domain.ts";
+import * as shipping from "../services/shipping/src/domain.ts";
 import { fakeProvider, verifySignature, type Provider } from "../services/payment/src/provider.ts";
 
 const ADMIN = process.env.TEST_DATABASE_URL ?? "postgres://shop:shop@localhost:5432/postgres";
@@ -29,7 +30,8 @@ async function drain() {
   }
 }
 const buy = (variantId: string, token = "ok", key: string = randomUUID()) =>
-  order.createOrder(odb, prices, "u1", key, [{ variantId, quantity: 1 }], token);
+  order.createOrder(odb, prices, async () => 1500,
+    { userId: "u1", email: "u1@x.com", cep: "01001000", key, items: [{ variantId, quantity: 1 }], paymentToken: token });
 const status = async (id: string) => (await odb.execute(sql`SELECT status FROM orders WHERE id = ${id}`)).rows[0]!.status;
 const stock = async (v: string) => (await idb.execute(sql`SELECT on_hand, reserved FROM stock WHERE variant_id = ${v}`)).rows[0];
 
@@ -57,7 +59,7 @@ describe("saga do checkout", () => {
     const key = randomUUID();
     const [a, b] = await Promise.all([buy(M, "ok", key), buy(M, "ok", key)]);
     expect(a.id).toBe(b.id);
-    expect(a.totalCents).toBe(5990);
+    expect(a.totalCents).toBe(7490);
     await drain();
     expect(await status(a.id)).toBe("PAID");
     expect(charges).toBe(1);
@@ -81,7 +83,7 @@ describe("saga do checkout", () => {
   it("reservas simultâneas em transações paralelas não vendem a mais", async () => {
     await idb.execute(sql`UPDATE stock SET on_hand = 3 WHERE variant_id = ${LAST}`);
     await Promise.all(Array.from({ length: 10 }, () => idb.transaction((tx) =>
-      inventory.handlers["order.created"]!(tx, { orderId: randomUUID(), userId: "u", totalCents: 1, paymentToken: "x",
+      inventory.handlers["order.created"]!(tx, { orderId: randomUUID(), userId: "u", email: "u@x.com", cep: "01001000", totalCents: 1, paymentToken: "x",
         items: [{ variantId: LAST, quantity: 1 }] }))));
     expect(await stock(LAST)).toEqual({ on_hand: 3, reserved: 3 });
   });
@@ -105,5 +107,35 @@ describe("saga do checkout", () => {
     const good = `t=${t},v1=${createHmac("sha256", "s").update(`${t}.{}`).digest("hex")}`;
     expect(verifySignature("{}", good, "s")).toBe(true);
     expect(verifySignature("{}", good, "outro")).toBe(false);
+  });
+
+  it("pedido parado expira e devolve o estoque, sem cobrar", async () => {
+    await drain();
+    await idb.execute(sql`UPDATE stock SET on_hand = 5, reserved = 0 WHERE variant_id = ${M}`);
+    const before = charges;
+    // o pagamento recebe o pedido, mas "perde" a reserva: simula um evento que sumiu
+    const o = await buy(M);
+    await flushOutbox(odb, bus);
+    const created = queue.shift()!;
+    for (const h of subs) await h(created);
+    await idb.execute(sql`DELETE FROM outbox WHERE key = ${o.id}`);
+    await order.requestExpirations(odb, 0);
+    await drain();
+    expect(await status(o.id)).toBe("CANCELLED");
+    expect(charges).toBe(before);
+    expect(await stock(M)).toEqual({ on_hand: 5, reserved: 0 });
+  });
+
+  it("evento que sempre falha vai para dead_letters", async () => {
+    const own: ((e: Event) => Promise<void>)[] = [];
+    await consume({ ...bus, subscribe: async (_g, h) => void own.push(h) }, "x", odb,
+      { "product.updated": async () => { throw new Error("quebrado"); } }, 2);
+    await own[0]!({ id: randomUUID(), type: "product.updated", data: { productId: "p" } });
+    const r = await odb.execute(sql`SELECT count(*)::int AS n FROM dead_letters`);
+    expect(r.rows[0]!.n).toBe(1);
+  });
+
+  it("frete em centavos cresce com a quantidade", () => {
+    expect(shipping.quote("01001000", 3).priceCents).toBe(1900);
   });
 });

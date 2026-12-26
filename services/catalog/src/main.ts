@@ -1,11 +1,13 @@
 import "reflect-metadata";
 import grpc from "@grpc/grpc-js";
 import loader from "@grpc/proto-loader";
-import { Controller, Get, Inject, Module, NotFoundException, Param, Query } from "@nestjs/common";
+import { randomUUID } from "node:crypto";
+import { Body, Controller, Get, HttpException, Inject, Module, NotFoundException, Param, Post, Put, Query } from "@nestjs/common";
+import { z } from "zod";
 import { ilike, eq, inArray } from "drizzle-orm";
 import { pgTable, text, uuid, integer } from "drizzle-orm/pg-core";
-import { CATALOG_PROTO } from "@shop/contracts";
-import { env, openDb, serve, type Db } from "@shop/platform";
+import { CATALOG_PROTO, ProductBody } from "@shop/contracts";
+import { emit, env, kafkaBus, openDb, serve, startRelay, type Db } from "@shop/platform";
 import { SCHEMA } from "./schema.ts";
 
 const products = pgTable("products", {
@@ -42,9 +44,38 @@ class Products {
   }
 }
 
+/** Variantes não são apagadas: pedidos antigos apontam para elas. */
+async function save(db: Db, id: string, body: unknown) {
+  const p = ProductBody.parse(body);
+  try {
+    await db.transaction(async (tx) => {
+      const data = { slug: p.slug, name: p.name, description: p.description };
+      await tx.insert(products).values({ id, ...data }).onConflictDoUpdate({ target: products.id, set: data });
+      for (const v of p.variants) {
+        const row = { name: v.name, priceCents: v.priceCents };
+        const r = await tx.insert(variants).values({ id: v.id ?? randomUUID(), productId: id, ...row })
+          .onConflictDoUpdate({ target: variants.id, set: row, setWhere: eq(variants.productId, id) }).returning();
+        if (!r.length) throw new HttpException("variante de outro produto", 409);
+      }
+      await emit(tx, "product.updated", { productId: id });
+    });
+  } catch (e: any) {
+    if ((e.cause?.code ?? e.code) === "23505") throw new HttpException("slug já usado", 409);
+    throw e;
+  }
+  return { id };
+}
+
+@Controller("admin/products")
+class AdminProducts {
+  constructor(@Inject("DB") private db: Db) {}
+  @Post() create(@Body() body: unknown) { return save(this.db, randomUUID(), body); }
+  @Put(":id") update(@Param("id") id: string, @Body() body: unknown) { return save(this.db, z.uuid().parse(id), body); }
+}
+
 const db = await openDb(env("DATABASE_URL_CATALOG", "postgres://shop:shop@localhost:5432/catalog"), SCHEMA);
 
-@Module({ controllers: [Products], providers: [{ provide: "DB", useValue: db }] })
+@Module({ controllers: [Products, AdminProducts], providers: [{ provide: "DB", useValue: db }] })
 class App {}
 
 // gRPC: fonte de verdade do preço para o serviço de pedidos
@@ -63,4 +94,5 @@ server.addService(proto.catalog.Catalog.service, {
 });
 server.bindAsync(env("CATALOG_GRPC_BIND", "0.0.0.0:50051"), grpc.ServerCredentials.createInsecure(), (e) => { if (e) throw e; });
 
+startRelay(db, await kafkaBus(env("KAFKA_BROKERS", "localhost:9092")));
 await serve(App, Number(process.env.PORT ?? 4002), { internal: true });

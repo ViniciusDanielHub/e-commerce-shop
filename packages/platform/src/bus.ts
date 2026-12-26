@@ -8,7 +8,21 @@ export interface Bus {
   subscribe(group: string, handler: (e: Event) => Promise<void>): Promise<void>;
 }
 
+/** Barramento em memória, compartilhado: só para testes e para `scripts/all-in-one.ts`. */
+const local: ((e: Event) => Promise<void>)[] = [];
+let chain = Promise.resolve();
+const memoryBus: Bus = {
+  async publish(_key, event) {
+    chain = chain.then(async () => { for (const h of local) await h(event).catch((e) => console.error(e)); });
+  },
+  async subscribe(_group, handler) { local.push(handler); },
+};
+
 export async function kafkaBus(brokers: string): Promise<Bus> {
+  if (brokers === "memory") {
+    if (process.env.NODE_ENV === "production") throw new Error("barramento em memória não serve para produção");
+    return memoryBus;
+  }
   const kafka = new Kafka({ brokers: brokers.split(","), logLevel: logLevel.WARN });
   const admin = kafka.admin();
   await admin.connect();
@@ -31,15 +45,32 @@ export async function kafkaBus(brokers: string): Promise<Bus> {
 
 export type Handlers = { [K in EventType]?: (tx: Tx, data: EventMap[K]) => Promise<void> };
 
-/** Inbox: cada evento tem efeito uma única vez, mesmo se for entregue de novo. */
-export function consume(bus: Bus, group: string, db: Db, handlers: Handlers) {
+/**
+ * Inbox: cada evento tem efeito uma única vez, mesmo se for entregue de novo.
+ * Depois de `attempts` falhas o evento vai para `dead_letters`, para não travar a fila.
+ * Use attempts = Infinity quando desistir for perigoso (cobrança).
+ */
+export function consume(bus: Bus, group: string, db: Db, handlers: Handlers, attempts = 5) {
   return bus.subscribe(group, async (event) => {
     const handler = handlers[event.type] as ((tx: Tx, d: unknown) => Promise<void>) | undefined;
     if (!handler) return;
-    await db.transaction(async (tx) => {
-      const r = await tx.execute(sql`INSERT INTO inbox VALUES (${event.id}) ON CONFLICT DO NOTHING`);
-      if (r.rowCount) await handler(tx, event.data);
-    });
+    for (let n = 1; ; n++) {
+      try {
+        return await db.transaction(async (tx) => {
+          const r = await tx.execute(sql`INSERT INTO inbox VALUES (${event.id}) ON CONFLICT DO NOTHING`);
+          if (r.rowCount) await handler(tx, event.data);
+        });
+      } catch (e) {
+        if (attempts === Infinity) throw e; // o Kafka reentrega
+        if (n >= attempts) {
+          console.error("dead letter", event.type, event.id, e);
+          await db.execute(sql`INSERT INTO dead_letters (event_id, event, error)
+            VALUES (${event.id}, ${JSON.stringify(event)}::jsonb, ${String(e)}) ON CONFLICT DO NOTHING`);
+          return;
+        }
+        await new Promise((ok) => setTimeout(ok, 200 * n));
+      }
+    }
   });
 }
 

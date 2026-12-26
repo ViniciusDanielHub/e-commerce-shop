@@ -8,12 +8,18 @@ export default function Cart() {
   const router = useRouter();
   const qc = useQueryClient();
   const [token, setToken] = useState("pm_card_visa");
+  const [cep, setCep] = useState("");
   const cart = useQuery({ queryKey: ["cart"], queryFn: () => api<CartItem[]>("/cart") });
   const products = useQuery({ queryKey: ["products"], queryFn: () => api<Product[]>("/products") });
   const byId = new Map(products.data?.flatMap((p) => p.variants.map((v) => [v.id, { ...v, product: p.name }] as const)));
   const items = cart.data ?? [];
   // mesma tentativa de compra = mesma chave (clique duplo não duplica o pedido)
-  const signature = JSON.stringify([items, token]);
+  const signature = JSON.stringify([items, token, cep]);
+  const units = items.reduce((n, i) => n + i.quantity, 0);
+  const quote = useQuery({
+    queryKey: ["quote", cep, units], enabled: cep.length === 8 && units > 0,
+    queryFn: () => api<{ priceCents: number; days: number }>(`/shipping/quote?cep=${cep}&units=${units}`),
+  });
   const key = useMemo(() => crypto.randomUUID(), [signature]);
 
   const set = useMutation({
@@ -21,7 +27,7 @@ export default function Cart() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ["cart"] }),
   });
   const checkout = useMutation({
-    mutationFn: () => api<Order>("/orders", { method: "POST", headers: { "idempotency-key": key }, body: JSON.stringify({ items, paymentToken: token }) }),
+    mutationFn: () => api<Order>("/orders", { method: "POST", headers: { "idempotency-key": key }, body: JSON.stringify({ items, paymentToken: token, cep }) }),
     onSuccess: (o) => router.push(`/pedidos/${o.id}`),
   });
 
@@ -37,13 +43,17 @@ export default function Cart() {
           <span>{money((byId.get(i.variantId)?.priceCents ?? 0) * i.quantity)}</span>
         </div>
       ))}
+      <label className="block">CEP{" "}
+        <input inputMode="numeric" maxLength={8} value={cep} onChange={(e) => setCep(e.target.value.replace(/\D/g, ""))} />
+      </label>
+      {quote.data && <p>Frete: {money(quote.data.priceCents)} ({quote.data.days} dias úteis)</p>}
       <label className="block">Pagamento (ambiente de teste){" "}
         <select value={token} onChange={(e) => setToken(e.target.value)}>
           <option value="pm_card_visa">Cartão aprovado</option>
           <option value="recusar">Cartão recusado</option>
         </select>
       </label>
-      <button className="primary" disabled={checkout.isPending} onClick={() => checkout.mutate()}>Finalizar compra</button>
+      <button className="primary" disabled={checkout.isPending || !quote.data} onClick={() => checkout.mutate()}>Finalizar compra</button>
       <p role="alert">{checkout.error?.message}</p>
     </div>
   );

@@ -2,7 +2,7 @@ import "reflect-metadata";
 import { BadRequestException, Controller, Headers, HttpCode, Inject, Module, Post, Req, type RawBodyRequest } from "@nestjs/common";
 import { consume, env, kafkaBus, openDb, serve, startRelay, type Db } from "@shop/platform";
 import { applyWebhook, handlers, SCHEMA } from "./domain.ts";
-import { fakeProvider, stripeProvider, verifySignature } from "./provider.ts";
+import { fakeProvider, stripeCancel, stripeProvider, verifySignature } from "./provider.ts";
 
 const secret = env("STRIPE_WEBHOOK_SECRET", "whsec_dev");
 const useFake = env("PAYMENT_PROVIDER", "fake") === "fake";
@@ -29,6 +29,7 @@ const bus = await kafkaBus(env("KAFKA_BROKERS", "localhost:9092"));
 @Module({ controllers: [Webhooks], providers: [{ provide: "DB", useValue: db }] })
 class App {}
 
-await consume(bus, "payment", db, handlers(useFake ? fakeProvider : stripeProvider(env("STRIPE_SECRET_KEY"))));
+await consume(bus, "payment", db, useFake ? handlers(fakeProvider)
+  : handlers(stripeProvider(env("STRIPE_SECRET_KEY")), stripeCancel(env("STRIPE_SECRET_KEY"))), Infinity);
 startRelay(db, bus);
 await serve(App, Number(process.env.PORT ?? 4006), { internal: true, open: ["/webhooks/stripe"] });

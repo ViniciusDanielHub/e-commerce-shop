@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { emit, type Db, type Handlers, type Tx } from "@shop/platform";
-import type { Provider } from "./provider.ts";
+import type { Cancel, Provider } from "./provider.ts";
 
 export const SCHEMA = `
 CREATE TABLE IF NOT EXISTS payments (order_id uuid PRIMARY KEY, amount_cents int NOT NULL, token text,
@@ -13,7 +13,17 @@ const announce = (tx: Tx, orderId: string, status: string) =>
     : status === "failed" ? emit(tx, "payment.failed", { orderId, reason: "recusado" })
     : Promise.resolve();
 
-export const handlers = (charge: Provider): Handlers => ({
+export const handlers = (charge: Provider, cancel: Cancel = async () => true): Handlers => ({
+  async "order.expire_requested"(tx, { orderId }) {
+    const { rows } = await tx.execute(sql`SELECT status, provider_ref FROM payments WHERE order_id = ${orderId} FOR UPDATE`);
+    const p = rows[0];
+    if (!p) return;
+    // já resolvido: reanuncia, caso algum serviço tenha perdido o resultado
+    if (p.status === "succeeded" || p.status === "failed") return announce(tx, orderId, p.status);
+    if (p.status === "pending" && !(await cancel(p.provider_ref as string))) return;
+    await tx.execute(sql`UPDATE payments SET status = 'failed', token = NULL WHERE order_id = ${orderId}`);
+    await announce(tx, orderId, "failed");
+  },
   async "order.created"(tx, { orderId, totalCents, paymentToken }) {
     await tx.execute(sql`INSERT INTO payments VALUES (${orderId}, ${totalCents}, ${paymentToken}, 'created')
       ON CONFLICT DO NOTHING`);

@@ -13,7 +13,7 @@ async function handle(req: NextRequest, { params }: { params: Promise<{ path: st
   if (session) headers.authorization = `Bearer ${session}`;
 
   const target = path.startsWith("auth/") ? `/api/${path}` : `/v1/${path}`;
-  const res = await fetch(gateway + target, {
+  const res = await fetch(gateway + target + req.nextUrl.search, {
     method: req.method, headers, cache: "no-store",
     body: req.method === "GET" ? undefined : await req.text(),
   });

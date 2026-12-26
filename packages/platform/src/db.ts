@@ -12,6 +12,8 @@ CREATE TABLE IF NOT EXISTS outbox (seq bigserial PRIMARY KEY, id uuid NOT NULL, 
   key text NOT NULL, data jsonb NOT NULL, published_at timestamptz);
 CREATE INDEX IF NOT EXISTS outbox_pending ON outbox (seq) WHERE published_at IS NULL;
 CREATE TABLE IF NOT EXISTS inbox (event_id uuid PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS dead_letters (event_id uuid PRIMARY KEY, event jsonb NOT NULL, error text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now());
 `;
 
 /** Cria o pool e aplica o esquema do serviço (protegido por lock, seguro com várias réplicas). */
@@ -35,5 +37,5 @@ export async function openDb(url: string, schema: string): Promise<Db> {
 /** Outbox: chame dentro da MESMA transação que altera os dados. */
 export async function emit<K extends EventType>(tx: Tx, type: K, data: EventMap[K]) {
   await tx.execute(sql`INSERT INTO outbox (id, type, key, data)
-    VALUES (${randomUUID()}, ${type}, ${data.orderId}, ${JSON.stringify(data)}::jsonb)`);
+    VALUES (${randomUUID()}, ${type}, ${"orderId" in data ? data.orderId : data.productId}, ${JSON.stringify(data)}::jsonb)`);
 }

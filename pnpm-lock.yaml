@@ -82,6 +82,40 @@ importers:
         specifier: ^5.1.2
         version: 5.1.2(@types/node@24.19.5)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16))
 
+  apps/admin:
+    dependencies:
+      '@tanstack/react-query':
+        specifier: ^5.108.10
+        version: 5.108.10(@types/react@19.3.4)(react@19.3.1)
+      next:
+        specifier: ^16.5.3
+        version: 16.5.3(@types/node@24.19.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      react:
+        specifier: ^19.3.1
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.3.1
+        version: 19.3.1(react@19.3.1)
+    devDependencies:
+      '@tailwindcss/postcss':
+        specifier: ^4.3.5
+        version: 4.3.5
+      '@types/node':
+        specifier: ^24.19.5
+        version: 24.19.5
+      '@types/react':
+        specifier: ^19.3.4
+        version: 19.3.4
+      '@types/react-dom':
+        specifier: ^19.3.0
+        version: 19.3.0(@types/react@19.3.4)
+      tailwindcss:
+        specifier: ^4.3.5
+        version: 4.3.5
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+
   apps/web:
     dependencies:
       '@tanstack/react-query':
@@ -165,6 +199,15 @@ importers:
         specifier: workspace:*
         version: link:../../packages/platform
 
+  services/notification:
+    dependencies:
+      '@shop/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+      '@shop/platform':
+        specifier: workspace:*
+        version: link:../../packages/platform
+
   services/order:
     dependencies:
       '@shop/contracts':
@@ -175,6 +218,24 @@ importers:
         version: link:../../packages/platform
 
   services/payment:
+    dependencies:
+      '@shop/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+      '@shop/platform':
+        specifier: workspace:*
+        version: link:../../packages/platform
+
+  services/search:
+    dependencies:
+      '@shop/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+      '@shop/platform':
+        specifier: workspace:*
+        version: link:../../packages/platform
+
+  services/shipping:
     dependencies:
       '@shop/contracts':
         specifier: workspace:*

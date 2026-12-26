@@ -10,14 +10,26 @@ export const CheckoutBody = z.object({
   items: z.array(Item).min(1).max(50)
     .refine((i) => new Set(i.map((x) => x.variantId)).size === i.length, "item repetido"),
   paymentToken: z.string().min(1).max(200),
+  cep: z.string().regex(/^\d{8}$/, "CEP com 8 dígitos"),
 });
 
-/** Todos os eventos vão num tópico só, com chave = orderId, para manter a ordem por pedido. */
+export const ProductBody = z.object({
+  slug: z.string().regex(/^[a-z0-9-]{2,80}$/),
+  name: z.string().min(2).max(120),
+  description: z.string().max(2000),
+  variants: z.array(z.object({ id: z.uuid().optional(), name: z.string().min(1).max(60), priceCents: z.int().positive().max(100_000_000) })).min(1).max(30),
+});
+
+/** Todos os eventos vão num tópico só, com chave = orderId (ou productId), para manter a ordem. */
 export const TOPIC = "commerce.events";
 
 export type EventMap = {
-  "order.created": { orderId: string; userId: string; items: Item[]; totalCents: number; paymentToken: string };
-  "order.paid": { orderId: string; userId: string };
+  "order.created": { orderId: string; userId: string; email: string; cep: string; items: Item[]; totalCents: number; paymentToken: string };
+  "order.paid": { orderId: string; userId: string; email: string };
+  "order.cancelled": { orderId: string; userId: string; email: string };
+  "order.expire_requested": { orderId: string };
+  "shipment.shipped": { orderId: string; email: string; trackingCode: string };
+  "product.updated": { productId: string };
   "stock.reserved": { orderId: string };
   "stock.rejected": { orderId: string };
   "payment.succeeded": { orderId: string };

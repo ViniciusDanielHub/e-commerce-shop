@@ -26,6 +26,17 @@ export const stripeProvider = (secretKey: string): Provider => async ({ orderId,
   return { status, ref: body.id };
 };
 
+/** Tenta cancelar uma cobrança pendente. `false` = não deu (pode já ter sido paga). */
+export type Cancel = (ref: string) => Promise<boolean>;
+
+export const stripeCancel = (secretKey: string): Cancel => async (ref) => {
+  const res = await fetch(`https://api.stripe.com/v1/payment_intents/${encodeURIComponent(ref)}/cancel`, {
+    method: "POST", headers: { authorization: `Bearer ${secretKey}` }, signal: AbortSignal.timeout(15_000),
+  });
+  if (res.status >= 500 || res.status === 429) throw new Error(`Stripe ${res.status}`);
+  return res.ok;
+};
+
 /** Formato de assinatura do Stripe: "t=<unix>,v1=<hmac sha256 de t.corpo>". */
 export function verifySignature(raw: string, header: string, secret: string, now = Date.now() / 1000) {
   const parts = header.split(",").map((p) => p.split("="));

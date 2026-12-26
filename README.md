@@ -6,44 +6,48 @@ Loja em microsserviços (TypeScript). Código novo, escrito do zero.
 Precisa de Node 22+ (alvo: 24), pnpm e Docker.
 
     pnpm install
+    cp .env.example .env
+    docker compose down -v   # só se já tinha rodado antes (apaga os dados e cria os bancos novos)
     docker compose up -d --wait
     pnpm dev
+
+Painel: http://localhost:3001. Crie uma conta na loja, entre no painel com ela, copie o id mostrado
+para `ADMIN_USER_IDS` no `.env` e reinicie o `pnpm dev`.
 
 Loja: http://localhost:3000 (crie uma conta, adicione ao carrinho, finalize).
 API: http://localhost:4000. O Kafka pode levar alguns segundos; se um serviço cair na partida, rode `pnpm dev` de novo.
 
 ## Testes
-Precisam só de um PostgreSQL (o do compose serve): `pnpm test`.
+`pnpm test` precisa só de um PostgreSQL (o do compose serve).
+
+Sem Kafka, com PostgreSQL e Redis no ar: `pnpm exec tsx scripts/all-in-one.ts` e, em outro terminal,
+`./scripts/smoke.sh` (faz uma compra aprovada e uma recusada).
 
 ## Como funciona
-    web (Next.js, BFF) -> gateway -> identity | catalog | cart | order | payment
-    order --gRPC--> catalog (preço)
+    web, admin (Next.js, BFF) -> gateway -> identity | catalog | cart | order | payment | inventory | shipping | search
+    order --gRPC--> catalog (preço)      order --HTTP--> shipping (frete)
     order.created -> inventory reserva -> stock.reserved -> payment cobra
-      payment.succeeded -> pedido PAID, estoque baixado, carrinho limpo
-      payment.failed    -> pedido CANCELLED, estoque liberado
+      payment.succeeded -> pedido PAID -> estoque baixado, carrinho limpo, envio liberado, e-mail
+      payment.failed    -> pedido CANCELLED -> estoque liberado, e-mail
       stock.rejected    -> pedido CANCELLED
+    pedido parado por 15 min -> order.expire_requested -> payment decide (cancela ou mantém)
+    product.updated -> search reindexa
 
-| Garantia | Onde | Testado |
-|---|---|---|
-| Saga com compensação | services/inventory/src/domain.ts | sim |
-| Outbox e inbox | packages/platform | sim, com barramento em memória |
-| Idempotência (pedido, cobrança, webhook) | order e payment | sim |
-| Estoque atômico | UPDATE condicional no inventory | sim |
-| Dinheiro em centavos | colunas inteiras | sim |
+## Testado
+- `pnpm test`: saga, clique duplo, última unidade, webhook repetido, expiração, dead letters.
+- Compra aprovada e recusada com todos os serviços no ar (HTTP, gRPC, PostgreSQL, Redis), com
+  barramento em memória no lugar do Kafka. Painel: produto, estoque e envio pela API.
 
 ## O que ainda NÃO está pronto
-- O adaptador Kafka, o carrinho com Redis em fluxo completo, o gRPC e o docker-compose não foram executados em conjunto.
-- O provedor Stripe não foi testado contra o Stripe. A loja não tem Stripe Elements: usa tokens de teste.
-- Não use em produção ainda:
-  - pedido sem resposta fica PENDING com estoque preso (falta expiração, via Temporal);
-  - mensagem que sempre falha é repetida sem fim (falta fila de mensagens mortas);
-  - gRPC sem TLS; um único usuário de banco em desenvolvimento;
-  - o limite de requisições vê o IP do servidor web, não o do cliente;
-  - não há antifraude nem verificação de e-mail.
-- Migrações são SQL na partida (CREATE IF NOT EXISTS), sem versionamento.
+- Kafka, OpenSearch, docker-compose, Stripe e Resend nunca foram executados.
+- A loja não tem Stripe Elements: usa tokens de teste.
+- Antes de produção: TLS no gRPC, um usuário de banco por serviço, verificação de e-mail, antifraude,
+  limite de requisições por IP real do cliente, migrações versionadas, métricas e alertas
+  (`dead_letters` é consultada à mão). Cobrança que falha sempre continua travando a partição, de propósito.
+- A indexação da busca lê só os primeiros 200 resultados do catálogo (falta paginação).
+- Frete é uma tabela fictícia. O painel não edita nem remove produtos (a API já permite editar).
 
-## Próximas etapas
-1. Frete, notificações, busca (OpenSearch), painel admin.
-2. Temporal, OpenTelemetry, OpenAPI, shadcn/ui, next-intl, nuqs, Zustand, PgBouncer.
-3. Recomendação (pgvector), analytics (ClickHouse), app Expo, Kubernetes, Terraform, Argo CD, Playwright, Pact, k6.
-# e-commerce-shop
+## Falta
+Temporal, OpenTelemetry/Grafana/Sentry, OpenAPI, shadcn/ui, next-intl, nuqs, Zustand, PgBouncer, S3/R2,
+recomendação (pgvector), analytics (ClickHouse), app Expo, Kubernetes, Terraform, Argo CD, feature flags,
+Playwright, Testcontainers, Pact, k6.
